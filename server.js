@@ -1,0 +1,1161 @@
+'use strict';
+
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const express = require('express');
+const { Server } = require('socket.io');
+
+let WebcastPushConnection = null;
+try {
+  ({ WebcastPushConnection } = require('tiktok-live-connector'));
+} catch (_) {
+  console.warn('[TikTok] tiktok-live-connector not installed yet — Test Mode still works fully.');
+}
+
+const PORT = Number(process.env.PORT) || 3000;
+const CONTROL_PIN = (process.env.CONTROL_PIN || '').trim();
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const DEFAULT_TIKTOK_USERNAME = (process.env.DEFAULT_TIKTOK_USERNAME || '').replace(/^@/, '').trim();
+const ALLOWED_ORIGIN = (process.env.ALLOWED_ORIGIN || '').trim();
+
+if (!CONTROL_PIN) {
+  console.warn('[Security] WARNING: CONTROL_PIN is empty! Control panel & Socket.io mutations are UNPROTECTED. Set CONTROL_PIN in Railway Variables.');
+}
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
+
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: {
+    origin: ALLOWED_ORIGIN ? ALLOWED_ORIGIN.split(',').map((s) => s.trim()) : false,
+  },
+  pingInterval: 10000,
+  pingTimeout: 8000,
+});
+
+// ---------------------------------------------------------------------------
+// Security: Constant-time PIN check, Rate Limiter & Session Tokens
+// ---------------------------------------------------------------------------
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const MAX_TOKENS = 20;
+const activeTokens = new Map(); // token -> expiresAt
+
+const MAX_FAILED_PIN = 10;
+const LOCKOUT_MS = 10 * 60 * 1000; // 10 minutes
+const pinAttempts = new Map(); // ip -> { count, lockedUntil }
+
+function safeEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function getClientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function isIpLocked(ip) {
+  const rec = pinAttempts.get(ip);
+  if (!rec) return false;
+  if (rec.lockedUntil && Date.now() < rec.lockedUntil) return true;
+  if (rec.lockedUntil && Date.now() >= rec.lockedUntil) {
+    pinAttempts.delete(ip);
+    return false;
+  }
+  return false;
+}
+
+function recordFailedPin(ip) {
+  const rec = pinAttempts.get(ip) || { count: 0, lockedUntil: 0 };
+  rec.count += 1;
+  if (rec.count >= MAX_FAILED_PIN) {
+    rec.lockedUntil = Date.now() + LOCKOUT_MS;
+    rec.count = 0;
+  }
+  pinAttempts.set(ip, rec);
+  return rec;
+}
+
+function clearFailedPin(ip) {
+  pinAttempts.delete(ip);
+}
+
+function issueSessionToken() {
+  const now = Date.now();
+  // Clean expired tokens
+  for (const [tok, exp] of activeTokens.entries()) {
+    if (exp <= now) activeTokens.delete(tok);
+  }
+  while (activeTokens.size >= MAX_TOKENS) {
+    const oldest = activeTokens.keys().next().value;
+    activeTokens.delete(oldest);
+  }
+  const token = crypto.randomBytes(24).toString('hex');
+  activeTokens.set(token, now + TOKEN_TTL_MS);
+  return token;
+}
+
+function isValidToken(token) {
+  if (!CONTROL_PIN) return true;
+  if (!token || typeof token !== 'string') return false;
+  const exp = activeTokens.get(token);
+  if (!exp) return false;
+  if (Date.now() > exp) {
+    activeTokens.delete(token);
+    return false;
+  }
+  return true;
+}
+
+function extractAuthToken(req) {
+  const hdrToken = req.headers['x-control-token'];
+  if (hdrToken) return String(hdrToken).trim();
+  const authHdr = req.headers.authorization;
+  if (typeof authHdr === 'string' && authHdr.startsWith('Bearer ')) {
+    return authHdr.slice(7).trim();
+  }
+  return '';
+}
+
+function verifyControlAuth(req, res, next) {
+  if (!CONTROL_PIN) return next();
+  const token = extractAuthToken(req);
+  if (isValidToken(token)) return next();
+
+  const ip = getClientIp(req);
+  if (isIpLocked(ip)) {
+    return res.status(429).json({ ok: false, error: 'محاولات خاطئة كثيرة — حاول بعد 10 دقائق' });
+  }
+  const providedPin = String(req.headers['x-control-pin'] || req.body?.pin || '').trim();
+  if (providedPin && safeEqual(providedPin, CONTROL_PIN)) {
+    clearFailedPin(ip);
+    return next();
+  }
+  if (providedPin) recordFailedPin(ip);
+  return res.status(401).json({ ok: false, error: 'غير مصرح — يرجى إدخال رمز الدخول (PIN)' });
+}
+
+// ---------------------------------------------------------------------------
+// Temporary In-Memory Media Relay (A10 -> Server -> iPad 9, capped at 25 MB)
+// Zero extra npm packages required!
+// ---------------------------------------------------------------------------
+const MAX_MEDIA_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per file for relay
+const MAX_MEDIA_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MB total RAM cap
+const mediaRelay = new Map(); // id -> { id, name, type, size, trigger, durationSec, buffer, createdAt }
+let mediaRelayBytes = 0;
+
+function evictOldestMediaIfNeeded(neededBytes) {
+  while (mediaRelayBytes + neededBytes > MAX_MEDIA_TOTAL_BYTES && mediaRelay.size > 0) {
+    const oldestKey = mediaRelay.keys().next().value;
+    const oldItem = mediaRelay.get(oldestKey);
+    if (oldItem) {
+      mediaRelayBytes -= oldItem.size;
+      mediaRelay.delete(oldestKey);
+    }
+  }
+}
+
+function safeMimeType(raw) {
+  const allowedPrefixes = ['image/', 'audio/', 'video/'];
+  const clean = String(raw || '').toLowerCase().split(';')[0].trim();
+  // Prevent serving raw SVG inline in same origin as executable HTML if opened directly
+  if (clean === 'image/svg+xml') return 'image/svg+xml';
+  if (allowedPrefixes.some((p) => clean.startsWith(p))) return clean;
+  return 'application/octet-stream';
+}
+
+function triggerRelayMediaByEvent(triggerType) {
+  for (const item of mediaRelay.values()) {
+    if (item.trigger === triggerType) {
+      io.emit('media:play', {
+        id: item.id,
+        name: item.name,
+        type: item.type,
+        url: `/api/media/${encodeURIComponent(item.id)}`,
+        durationSec: item.durationSec,
+        trigger: item.trigger,
+      });
+      break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 22 Arab Countries Definitions
+// ---------------------------------------------------------------------------
+const COUNTRIES = [
+  { code: 'IRQ', name: 'العراق', flag: '🇮🇶', color: '#E53935', aliases: ['عراق', 'العراق', 'بغداد', 'بصرة', 'البصرة', 'iraq', 'irq', '🇮🇶'] },
+  { code: 'KSA', name: 'السعودية', flag: '🇸🇦', color: '#48A828', aliases: ['سعودية', 'السعودية', 'الرياض', 'جدة', 'ksa', 'saudi', '🇸🇦'] },
+  { code: 'EGY', name: 'مصر', flag: '🇪🇬', color: '#F5C342', aliases: ['مصر', 'القاهرة', 'الاسكندرية', 'egypt', 'egy', '🇪🇬'] },
+  { code: 'UAE', name: 'الإمارات', flag: '🇦🇪', color: '#26A9D2', aliases: ['امارات', 'الإمارات', 'دبي', 'ابوظبي', 'uae', '🇦🇪'] },
+  { code: 'QAT', name: 'قطر', flag: '🇶🇦', color: '#8E24AA', aliases: ['قطر', 'الدوحة', 'qatar', 'qat', '🇶🇦'] },
+  { code: 'KWT', name: 'الكويت', flag: '🇰🇼', color: '#00897B', aliases: ['كويت', 'الكويت', 'kuwait', 'kwt', '🇰🇼'] },
+  { code: 'BHR', name: 'البحرين', flag: '🇧🇭', color: '#D81B60', aliases: ['بحرين', 'البحرين', 'المنامة', 'bahrain', 'bhr', '🇧🇭'] },
+  { code: 'OMN', name: 'عمان', flag: '🇴🇲', color: '#EF6C00', aliases: ['سلطنة عمان', 'مسقط', 'عمان', 'oman', 'omn', '🇴🇲'] },
+  { code: 'JOR', name: 'الأردن', flag: '🇯🇴', color: '#43A047', aliases: ['اردن', 'الأردن', 'jordan', 'jor', '🇯🇴'] },
+  { code: 'PLE', name: 'فلسطين', flag: '🇵🇸', color: '#2E7D32', aliases: ['فلسطين', 'القدس', 'غزة', 'palestine', 'ple', 'ps', '🇵🇸'] },
+  { code: 'SYR', name: 'سوريا', flag: '🇸🇾', color: '#C62828', aliases: ['سوريا', 'دمشق', 'حلب', 'syria', 'syr', '🇸🇾'] },
+  { code: 'LBN', name: 'لبنان', flag: '🇱🇧', color: '#E91E63', aliases: ['لبنان', 'بيروت', 'lebanon', 'lbn', '🇱🇧'] },
+  { code: 'YEM', name: 'اليمن', flag: '🇾🇪', color: '#F4511E', aliases: ['يمن', 'اليمن', 'صنعاء', 'عدن', 'yemen', 'yem', '🇾🇪'] },
+  { code: 'MAR', name: 'المغرب', flag: '🇲🇦', color: '#B71C1C', aliases: ['مغرب', 'المغرب', 'الرباط', 'كازا', 'morocco', 'mar', '🇲🇦'] },
+  { code: 'DZA', name: 'الجزائر', flag: '🇩🇿', color: '#1B5E20', aliases: ['جزائر', 'الجزائر', 'algeria', 'alg', 'dza', '🇩🇿'] },
+  { code: 'TUN', name: 'تونس', flag: '🇹🇳', color: '#D32F2F', aliases: ['تونس', 'tunisia', 'tun', '🇹🇳'] },
+  { code: 'LBY', name: 'ليبيا', flag: '🇱🇾', color: '#3949AB', aliases: ['ليبيا', 'طرابلس', 'libya', 'lby', '🇱🇾'] },
+  { code: 'SDN', name: 'السودان', flag: '🇸🇩', color: '#00ACC1', aliases: ['سودان', 'السودان', 'الخرطوم', 'sudan', 'sdn', 'SD', '🇸🇩'] },
+  { code: 'SOM', name: 'الصومال', flag: '🇸🇴', color: '#1E88E5', aliases: ['صومال', 'الصومال', 'somalia', 'som', '🇸🇴'] },
+  { code: 'MRT', name: 'موريتانيا', flag: '🇲🇷', color: '#7CB342', aliases: ['موريتانيا', 'mauritania', 'mrt', '🇲🇷'] },
+  { code: 'DJI', name: 'جيبوتي', flag: '🇩🇯', color: '#039BE5', aliases: ['جيبوتي', 'djibouti', 'dji', '🇩🇯'] },
+  { code: 'COM', name: 'جزر القمر', flag: '🇰🇲', color: '#FDD835', aliases: ['جزر القمر', 'القمر', 'comoros', 'com', '🇰🇲'] },
+];
+
+// Normalize Arabic/Latin text for accurate token matching
+function normalizeText(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, '') // strip Arabic diacritics
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[^\p{L}\p{N}\p{Emoji_Presentation}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const NORMALIZED_COUNTRY_ALIASES = COUNTRIES.map((c) => {
+  const aliases = c.aliases.map((a) => normalizeText(a)).filter(Boolean);
+  aliases.push(normalizeText(c.code));
+  return { country: c, aliases: Array.from(new Set(aliases)) };
+});
+
+function matchCountry(text) {
+  if (!text) return null;
+  const clean = normalizeText(text);
+  if (!clean) return null;
+
+  // Check exact flag emoji first (flags can appear attached without spaces)
+  const raw = String(text);
+  for (const c of COUNTRIES) {
+    if (c.flag && raw.includes(c.flag)) return c;
+  }
+
+  // Tokenize so short aliases like "ps" or "com" never match inside "oops" / "welcome"
+  const tokens = clean.split(' ');
+  const tokenSet = new Set(tokens);
+
+  // 1) Exact full-string or standalone token match
+  for (const { country, aliases } of NORMALIZED_COUNTRY_ALIASES) {
+    for (const a of aliases) {
+      if (a.includes(' ')) {
+        // Multi-word phrase match with space padding
+        if (` ${clean} `.includes(` ${a} `)) return country;
+      } else if (tokenSet.has(a)) {
+        return country;
+      }
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Memory-bounded Map helper (prevents RAM growth on Railway free tier)
+// ---------------------------------------------------------------------------
+const MAX_TRACKED_USERS = 5000;
+function boundedSet(obj, key, value, maxKeys = MAX_TRACKED_USERS) {
+  if (!(key in obj)) {
+    const keys = Object.keys(obj);
+    if (keys.length >= maxKeys) {
+      const toRemove = Math.max(1, Math.floor(maxKeys * 0.1));
+      for (let i = 0; i < toRemove; i++) delete obj[keys[i]];
+    }
+  }
+  obj[key] = value;
+}
+
+// ---------------------------------------------------------------------------
+// Application State
+// ---------------------------------------------------------------------------
+function makeInitialProgress() {
+  const progress = {};
+  const boosts = {};
+  const points = {};
+  const topSupporters = {};
+  for (const c of COUNTRIES) {
+    progress[c.code] = 0;
+    boosts[c.code] = 0;
+    points[c.code] = 0;
+    topSupporters[c.code] = null;
+  }
+  return { progress, boosts, points, topSupporters };
+}
+
+const initial = makeInitialProgress();
+
+const state = {
+  mode: 'idle', // idle | running | paused | finished
+  roundNumber: 1,
+  durationSec: 30,
+  elapsedSec: 0,
+  autoRestartSec: 8,
+  autoRestartEnabled: true,
+  turboFinaleSec: 8,
+  speedMultiplier: 1.5,
+  happyHourActive: false,
+  happyHourMultiplier: 2,
+  tieBreaker: 'gifts',
+  activeCountries: COUNTRIES.map((c) => c.code),
+  theme: 'day',
+  carStyle: 'sport',
+  labelFormat: 'both',
+  showEffects: true,
+  cleanFullscreen: false,
+  audio: {
+    sfxEnabled: true,
+    welcomeEnabled: true,
+    musicEnabled: false,
+    ttsEnabled: true,
+    volume: 0.85,
+    ducking: true,
+    ttsRate: 1.05,
+    ttsPitch: 1.0,
+    ttsMaxSec: 6,
+    welcomeTemplate: 'أهلاً بك يا {name} في سباق الدول العربية!',
+    aiStyle: 'hype',
+  },
+  goal: {
+    title: 'هدف 1000 لايك للجولة الذهبية',
+    current: 0,
+    target: 1000,
+  },
+  cooldownSec: 1.0,
+  progress: initial.progress,
+  boosts: initial.boosts,
+  points: initial.points,
+  topSupporters: initial.topSupporters,
+  championship: {},
+  supporters: {},
+  userTeams: {},
+  userLastCommentAt: {},
+  combos: {},
+  lastWinner: null,
+  podium: [],
+  hotTicker: 'بانتظار بداية السباق... اكتب اسم دولتك في التعليقات!',
+  killSwitch: false,
+  permissions: {
+    audio: 'always',
+    raceRules: 'once',
+    resetAll: 'deny',
+    aiCommands: 'once',
+    modsList: [],
+  },
+  giftRules: [
+    { id: 'rose', name: 'وردة', coins: 1, boost: 4, tag: 'شائع', icon: '🌹' },
+    { id: 'ice_cream', name: 'آيس كريم', coins: 1, boost: 4, tag: 'شائع', icon: '🍦' },
+    { id: 'finger_heart', name: 'قلب باليد', coins: 5, boost: 10, tag: 'متوسط', icon: '🫰' },
+    { id: 'doughnut', name: 'دونات', coins: 30, boost: 22, tag: 'قوي', icon: '🍩' },
+    { id: 'sports_car', name: 'سيارة رياضية', coins: 100, boost: 45, tag: 'ناري', icon: '🏎️' },
+    { id: 'lion', name: 'أسد', coins: 500, boost: 90, tag: 'أسطوري', icon: '🦁' },
+  ],
+  likesPerBoost: 10,
+  keywordRules: [
+    { word: 'السلام عليكم', reply: 'وعليكم السلام وأهلاً بك في البث!', active: true },
+    { word: 'مبروك', reply: 'مبروك للفائز وشكراً لكل من شارك!', active: true },
+  ],
+  tiktok: {
+    username: DEFAULT_TIKTOK_USERNAME,
+    status: 'disconnected',
+    lastError: '',
+    lastCheckedAt: null,
+    autoCheck: true,
+    viewers: 0,
+  },
+  liveLog: [],
+  auditLog: [],
+  sessionArchive: [],
+  stats: {
+    totalComments: 0,
+    totalLikes: 0,
+    totalGifts: 0,
+    totalCoins: 0,
+    totalJoins: 0,
+  },
+};
+
+let tiktokClient = null;
+let raceTimer = null;
+let autoRestartTimer = null;
+let autoBurstTimer = null;
+let autoCheckTimer = null;
+
+function nowTimeStr() {
+  return new Date().toLocaleTimeString('ar-IQ', { hour12: false });
+}
+
+function pushLog(type, text, meta = {}) {
+  const entry = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type,
+    text,
+    time: nowTimeStr(),
+    meta,
+  };
+  state.liveLog.unshift(entry);
+  if (state.liveLog.length > 30) state.liveLog.pop();
+  io.emit('log:event', entry);
+}
+
+function pushAudit(actor, action, status = 'allowed') {
+  const entry = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    actor,
+    action,
+    status,
+    time: nowTimeStr(),
+  };
+  state.auditLog.unshift(entry);
+  if (state.auditLog.length > 60) state.auditLog.pop();
+  io.emit('audit:event', entry);
+}
+
+function emitState() {
+  io.emit('state:sync', getPublicState());
+}
+
+function getRelayList() {
+  return Array.from(mediaRelay.values()).map((m) => ({
+    id: m.id,
+    name: m.name,
+    type: m.type,
+    size: m.size,
+    trigger: m.trigger,
+    durationSec: m.durationSec,
+    url: `/api/media/${encodeURIComponent(m.id)}`,
+  }));
+}
+
+function getPublicState() {
+  return {
+    ...state,
+    hasPin: Boolean(CONTROL_PIN),
+    hasGeminiKey: Boolean(GEMINI_API_KEY),
+    tiktokConnectorReady: Boolean(WebcastPushConnection),
+    countries: COUNTRIES,
+    relayMedia: getRelayList(),
+  };
+}
+
+function advanceCountry(code, baseAmount, actorName = 'متفاعل', source = 'comment', coins = 0) {
+  if (!state.activeCountries.includes(code)) return;
+  if (state.mode !== 'running') return;
+
+  const isTurboFinale = state.durationSec - state.elapsedSec <= state.turboFinaleSec;
+  let multiplier = state.speedMultiplier;
+  if (isTurboFinale) multiplier *= 1.8;
+  if (state.happyHourActive) multiplier *= state.happyHourMultiplier;
+
+  const now = Date.now();
+  const combo = state.combos[code];
+  if (combo && combo.expiresAt > now) {
+    combo.count = Math.min(5, combo.count + 1);
+    combo.expiresAt = now + 5000;
+  } else {
+    state.combos[code] = { count: 1, expiresAt: now + 5000 };
+  }
+  const comboBoost = 1 + (state.combos[code].count - 1) * 0.15;
+
+  const delta = Math.max(1, baseAmount * multiplier * comboBoost);
+  state.progress[code] = Math.min(100, Number((state.progress[code] + delta).toFixed(2)));
+  state.points[code] = (state.points[code] || 0) + Math.round(delta * 10);
+  state.boosts[code] = now + 900;
+
+  if (actorName) {
+    const existing = state.supporters[actorName] || { name: actorName, totalCoins: 0, totalLikes: 0, team: code };
+    existing.totalCoins += coins;
+    existing.team = code;
+    boundedSet(state.supporters, actorName, existing);
+    const prevTop = state.topSupporters[code];
+    if (!prevTop || existing.totalCoins >= prevTop.coins) {
+      state.topSupporters[code] = { name: actorName, coins: existing.totalCoins };
+    }
+  }
+
+  const cObj = COUNTRIES.find((c) => c.code === code);
+  if (cObj) {
+    if (source === 'gift' && coins >= 100) {
+      state.hotTicker = `🔥 هدية نارية من ${actorName}! سيارة ${cObj.name} تنطلق بسرعة مضاعفة!`;
+    } else if (state.progress[code] >= 80 && state.progress[code] < 100) {
+      state.hotTicker = `⚡ ${cObj.name} تقترب من خط النهاية! (${Math.round(state.progress[code])}%)`;
+    }
+  }
+
+  io.emit('race:boost', {
+    code,
+    progress: state.progress[code],
+    delta,
+    actorName,
+    source,
+    coins,
+    combo: state.combos[code].count,
+    hotTicker: state.hotTicker,
+  });
+
+  if (state.progress[code] >= 100) {
+    finishRace(code);
+  }
+}
+
+function finishRace(forcedWinnerCode = null) {
+  if (state.mode === 'finished') return;
+  stopTimers();
+  state.mode = 'finished';
+
+  const ranked = state.activeCountries
+    .map((code) => ({
+      code,
+      country: COUNTRIES.find((c) => c.code === code),
+      progress: state.progress[code] || 0,
+      points: state.points[code] || 0,
+      topSupporter: state.topSupporters[code] || null,
+    }))
+    .sort((a, b) => b.progress - a.progress || b.points - a.points);
+
+  const winnerCode = forcedWinnerCode || (ranked[0] && ranked[0].code) || COUNTRIES[0].code;
+  const winnerObj = COUNTRIES.find((c) => c.code === winnerCode);
+
+  state.championship[winnerCode] = (state.championship[winnerCode] || 0) + 1;
+  state.lastWinner = {
+    code: winnerCode,
+    name: winnerObj ? winnerObj.name : winnerCode,
+    flag: winnerObj ? winnerObj.flag : '🏁',
+    topSupporter: state.topSupporters[winnerCode] || null,
+    round: state.roundNumber,
+    time: nowTimeStr(),
+  };
+  state.podium = ranked.slice(0, 3);
+  state.hotTicker = `🏆 فازت ${state.lastWinner.name} بالجولة #${state.roundNumber}!`;
+
+  state.sessionArchive.unshift({
+    round: state.roundNumber,
+    winner: state.lastWinner.name,
+    winnerCode,
+    time: state.lastWinner.time,
+    podium: state.podium.map((p) => ({ code: p.code, name: p.country?.name, progress: p.progress })),
+    stats: { ...state.stats },
+  });
+  if (state.sessionArchive.length > 25) state.sessionArchive.pop();
+
+  pushLog('system', `انتهت الجولة #${state.roundNumber} — الفائز: ${state.lastWinner.flag} ${state.lastWinner.name}`);
+  io.emit('race:finished', { winner: state.lastWinner, podium: state.podium, championship: state.championship });
+  triggerRelayMediaByEvent('win');
+  emitState();
+
+  if (state.autoRestartEnabled && !state.killSwitch) {
+    autoRestartTimer = setTimeout(() => {
+      resetRace(true);
+      startRace();
+    }, Math.max(3, state.autoRestartSec) * 1000);
+  }
+}
+
+function stopTimers() {
+  if (raceTimer) {
+    clearInterval(raceTimer);
+    raceTimer = null;
+  }
+  if (autoRestartTimer) {
+    clearTimeout(autoRestartTimer);
+    autoRestartTimer = null;
+  }
+}
+
+function startRace() {
+  if (state.killSwitch) return;
+  if (state.mode === 'finished') resetRace(true);
+  if (state.mode === 'running') return;
+  state.mode = 'running';
+  pushLog('system', `بدأ السباق! الجولة #${state.roundNumber}`);
+  state.hotTicker = `🏁 انطلقت الجولة #${state.roundNumber}! اكتب اسم دولتك لتسريع سيارتك!`;
+
+  raceTimer = setInterval(() => {
+    if (state.mode !== 'running') return;
+    state.elapsedSec = Number((state.elapsedSec + 0.5).toFixed(1));
+    io.emit('race:tick', { elapsedSec: state.elapsedSec, durationSec: state.durationSec, mode: state.mode });
+    if (state.elapsedSec >= state.durationSec) {
+      finishRace();
+    }
+  }, 500);
+
+  emitState();
+}
+
+function pauseRace() {
+  if (state.mode !== 'running') return;
+  state.mode = 'paused';
+  stopTimers();
+  pushLog('system', 'تم إيقاف السباق مؤقتاً');
+  emitState();
+}
+
+function resetRace(nextRound = false) {
+  stopTimers();
+  const fresh = makeInitialProgress();
+  state.progress = fresh.progress;
+  state.boosts = fresh.boosts;
+  state.points = fresh.points;
+  state.topSupporters = fresh.topSupporters;
+  state.combos = {};
+  state.elapsedSec = 0;
+  state.mode = 'idle';
+  state.podium = [];
+  if (nextRound) state.roundNumber += 1;
+  state.hotTicker = `جاهزون للجولة #${state.roundNumber}!`;
+  emitState();
+}
+
+// ---------------------------------------------------------------------------
+// TikTok Live Event Handling
+// ---------------------------------------------------------------------------
+function handleIncomingJoin(name) {
+  const safeName = String(name || 'متابع').slice(0, 40);
+  state.stats.totalJoins += 1;
+  const welcomeText = state.audio.welcomeTemplate.replace('{name}', safeName);
+  pushLog('join', `دخل ${safeName} إلى البث`, { name: safeName });
+  io.emit('live:welcome', { name: safeName, text: welcomeText });
+  triggerRelayMediaByEvent('join');
+}
+
+function handleIncomingComment(name, text) {
+  const safeName = String(name || 'متابع').slice(0, 40);
+  const safeText = String(text || '').slice(0, 200);
+  state.stats.totalComments += 1;
+  const now = Date.now();
+  const last = state.userLastCommentAt[safeName] || 0;
+  if (now - last < state.cooldownSec * 1000) return;
+  boundedSet(state.userLastCommentAt, safeName, now);
+
+  for (const kr of state.keywordRules) {
+    if (kr.active && safeText.includes(kr.word)) {
+      io.emit('tts:speak', { text: kr.reply, source: 'keyword', word: kr.word });
+      break;
+    }
+  }
+
+  const matched = matchCountry(safeText);
+  if (matched) {
+    boundedSet(state.userTeams, safeName, matched.code);
+    pushLog('comment', `${safeName}: "${safeText}" → ${matched.flag} ${matched.name}`, { code: matched.code });
+    advanceCountry(matched.code, 3.2, safeName, 'comment', 0);
+  } else {
+    pushLog('comment', `${safeName}: "${safeText}"`);
+    const team = state.userTeams[safeName];
+    if (team) advanceCountry(team, 1.5, safeName, 'comment', 0);
+  }
+}
+
+function handleIncomingLike(name, likeCount = 1) {
+  const safeName = String(name || 'متابع').slice(0, 40);
+  const count = Math.max(1, Math.min(500, Number(likeCount) || 1));
+  state.stats.totalLikes += count;
+  state.goal.current = Math.min(state.goal.target, state.goal.current + count);
+  if (state.goal.current >= state.goal.target) {
+    state.goal.current = 0;
+    state.hotTicker = '🎉 اكتمل هدف اللايكات! تعزيز جماعي لجميع الدول!';
+    for (const code of state.activeCountries) advanceCountry(code, 4, 'هدف الجمهور', 'like', 0);
+  }
+  const team = state.userTeams[safeName];
+  if (team) {
+    const boosts = Math.max(1, Math.floor(count / Math.max(1, state.likesPerBoost)));
+    advanceCountry(team, boosts * 1.4, safeName, 'like', 0);
+  }
+  io.emit('goal:update', state.goal);
+}
+
+function handleIncomingGift(name, giftName, coins = 1) {
+  const safeName = String(name || 'داعم').slice(0, 40);
+  const safeGift = String(giftName || 'هدية').slice(0, 50);
+  const safeCoins = Math.max(1, Number(coins) || 1);
+
+  state.stats.totalGifts += 1;
+  state.stats.totalCoins += safeCoins;
+
+  const rule = state.giftRules.find((g) => g.name === safeGift || g.id === safeGift);
+  const boostPower = rule ? rule.boost : Math.min(80, Math.max(4, Math.sqrt(safeCoins) * 5));
+  const team = state.userTeams[safeName] || state.activeCountries[Math.floor(Math.random() * state.activeCountries.length)];
+  const cObj = COUNTRIES.find((c) => c.code === team);
+
+  pushLog('gift', `${safeName} أرسل ${safeGift} (${safeCoins} عملة) → ${cObj ? cObj.flag + ' ' + cObj.name : team}`, { coins: safeCoins, giftName: safeGift, code: team });
+  io.emit('live:gift', { name: safeName, giftName: safeGift, coins: safeCoins, code: team, countryName: cObj?.name });
+  triggerRelayMediaByEvent('gift');
+  advanceCountry(team, boostPower, safeName, 'gift', safeCoins);
+}
+
+async function connectTikTok(rawUsername) {
+  const username = String(rawUsername || state.tiktok.username || '').replace(/^@/, '').trim();
+  if (!username) {
+    state.tiktok.status = 'error';
+    state.tiktok.lastError = 'يرجى إدخال اسم مستخدم تيك توك أولاً';
+    emitState();
+    return;
+  }
+  state.tiktok.username = username;
+  state.tiktok.lastCheckedAt = nowTimeStr();
+
+  if (!WebcastPushConnection) {
+    state.tiktok.status = 'error';
+    state.tiktok.lastError = 'حزمة tiktok-live-connector غير مثبتة — استخدم وضع التجربة مؤقتاً';
+    emitState();
+    return;
+  }
+
+  disconnectTikTok();
+  state.tiktok.status = 'connecting';
+  state.tiktok.lastError = '';
+  emitState();
+
+  try {
+    tiktokClient = new WebcastPushConnection(username, { enableExtendedGiftInfo: true });
+    tiktokClient.on('member', (d) => handleIncomingJoin(d.nickname || d.uniqueId || 'متابع'));
+    tiktokClient.on('chat', (d) => handleIncomingComment(d.nickname || d.uniqueId || 'متابع', d.comment || ''));
+    tiktokClient.on('like', (d) => handleIncomingLike(d.nickname || d.uniqueId || 'متابع', d.likeCount || 1));
+    tiktokClient.on('gift', (d) => {
+      if (d.giftType === 1 && !d.repeatEnd) return;
+      const count = d.repeatCount || 1;
+      const coins = (d.diamondCount || 1) * count;
+      handleIncomingGift(d.nickname || d.uniqueId || 'داعم', d.giftName || 'هدية', coins);
+    });
+    tiktokClient.on('roomUser', (d) => {
+      state.tiktok.viewers = d.viewerCount || 0;
+      io.emit('tiktok:viewers', state.tiktok.viewers);
+    });
+    tiktokClient.on('streamEnd', () => {
+      state.tiktok.status = 'disconnected';
+      pushLog('system', 'انتهى بث تيك توك المباشر');
+      emitState();
+    });
+
+    await tiktokClient.connect();
+    state.tiktok.status = 'connected';
+    state.tiktok.lastCheckedAt = nowTimeStr();
+    pushLog('system', `تم الاتصال ببث @${username} بنجاح`);
+    emitState();
+  } catch (err) {
+    state.tiktok.status = 'error';
+    state.tiktok.lastError = err?.message || 'البث مغلق حالياً أو تعذّر الوصول للحساب';
+    state.tiktok.lastCheckedAt = nowTimeStr();
+    pushLog('system', `تعذر الاتصال بـ @${username}: ${state.tiktok.lastError}`);
+    emitState();
+  }
+}
+
+function disconnectTikTok() {
+  if (tiktokClient) {
+    try { tiktokClient.disconnect(); } catch (_) {}
+    tiktokClient = null;
+  }
+  state.tiktok.status = 'disconnected';
+}
+
+// Honest connection heartbeat (only reflects real client state)
+autoCheckTimer = setInterval(() => {
+  if (!tiktokClient) return;
+  const realConnected = Boolean(tiktokClient.isConnected);
+  const nextStatus = realConnected ? 'connected' : 'disconnected';
+  if (nextStatus !== state.tiktok.status) {
+    state.tiktok.status = nextStatus;
+    state.tiktok.lastCheckedAt = nowTimeStr();
+    io.emit('tiktok:status', state.tiktok);
+  }
+}, 25000);
+
+// ---------------------------------------------------------------------------
+// Routes & API
+// ---------------------------------------------------------------------------
+app.use(express.static(path.join(__dirname, 'public')));
+
+app.get('/game', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'game.html')));
+app.get('/control', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'control.html')));
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    uptimeSec: Math.round(process.uptime()),
+    mode: state.mode,
+    tiktokStatus: state.tiktok.status,
+    pinEnabled: Boolean(CONTROL_PIN),
+    relayFiles: mediaRelay.size,
+  });
+});
+
+app.post('/api/auth/verify', (req, res) => {
+  if (!CONTROL_PIN) return res.json({ ok: true, required: false, token: '' });
+
+  const token = extractAuthToken(req);
+  if (isValidToken(token)) return res.json({ ok: true, required: true, token });
+
+  const ip = getClientIp(req);
+  if (isIpLocked(ip)) {
+    return res.status(429).json({ ok: false, error: 'محاولات خاطئة كثيرة — حاول بعد 10 دقائق' });
+  }
+
+  const pin = String(req.body?.pin || '').trim();
+  if (!pin) return res.status(401).json({ ok: false, required: true, error: 'يرجى إدخال رمز الدخول' });
+  if (safeEqual(pin, CONTROL_PIN)) {
+    clearFailedPin(ip);
+    return res.json({ ok: true, required: true, token: issueSessionToken() });
+  }
+  const rec = recordFailedPin(ip);
+  const left = rec.lockedUntil ? 0 : Math.max(0, MAX_FAILED_PIN - rec.count);
+  return res.status(401).json({
+    ok: false,
+    required: true,
+    error: left === 0 ? 'تم قفل المحاولات لمدة 10 دقائق' : `رمز الدخول غير صحيح (متبقي ${left} محاولات)`,
+  });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const token = extractAuthToken(req);
+  if (token) activeTokens.delete(token);
+  res.json({ ok: true });
+});
+
+app.get('/api/state', (_req, res) => res.json(getPublicState()));
+
+// Media Relay API (raw binary body, no multer dependency needed)
+app.post(
+  '/api/media/upload',
+  verifyControlAuth,
+  express.raw({ type: '*/*', limit: `${MAX_MEDIA_FILE_BYTES}` }),
+  (req, res) => {
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || buf.length === 0) {
+      return res.status(400).json({ ok: false, error: 'ملف فارغ أو غير صالح' });
+    }
+    if (buf.length > MAX_MEDIA_FILE_BYTES) {
+      return res.status(413).json({ ok: false, error: 'حجم الملف يتجاوز حد المزامنة الفورية (10 MB)' });
+    }
+    const id = String(req.headers['x-media-id'] || `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).replace(/[^a-zA-Z0-9_-]/g, '');
+    const name = decodeURIComponent(String(req.headers['x-media-name'] || 'media')).slice(0, 80);
+    const type = safeMimeType(req.headers['x-media-type'] || req.headers['content-type']);
+    const trigger = String(req.headers['x-media-trigger'] || 'manual').slice(0, 20);
+    const durationSec = Math.max(1, Math.min(30, Number(req.headers['x-media-duration']) || 5));
+
+    // Replace existing if same id
+    if (mediaRelay.has(id)) {
+      mediaRelayBytes -= mediaRelay.get(id).size;
+      mediaRelay.delete(id);
+    }
+    evictOldestMediaIfNeeded(buf.length);
+    mediaRelay.set(id, { id, name, type, size: buf.length, trigger, durationSec, buffer: buf, createdAt: Date.now() });
+    mediaRelayBytes += buf.length;
+
+    emitState();
+    return res.json({
+      ok: true,
+      item: { id, name, type, size: buf.length, trigger, durationSec, url: `/api/media/${encodeURIComponent(id)}` },
+    });
+  }
+);
+
+app.get('/api/media/:id', (req, res) => {
+  const item = mediaRelay.get(String(req.params.id || ''));
+  if (!item) return res.status(404).end();
+  res.setHeader('Content-Type', item.type);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.send(item.buffer);
+});
+
+app.delete('/api/media/:id', verifyControlAuth, (req, res) => {
+  const id = String(req.params.id || '');
+  const item = mediaRelay.get(id);
+  if (item) {
+    mediaRelayBytes -= item.size;
+    mediaRelay.delete(id);
+    emitState();
+  }
+  res.json({ ok: true });
+});
+
+// AI Helper / Search endpoint
+app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
+  const prompt = String(req.body?.prompt || '').trim();
+  if (!prompt) return res.status(400).json({ ok: false, error: 'اكتب أمراً أو سؤالاً أولاً' });
+
+  if (state.killSwitch) {
+    pushAudit('AI', prompt, 'denied');
+    return res.json({ ok: false, error: 'إيقاف الطوارئ مفعّل — ألغِ التفعيل أولاً' });
+  }
+
+  const actions = [];
+  if (/ابد[أا]\s*السباق|شغ[ّ]?ل\s*السباق/.test(prompt)) actions.push({ type: 'race:start', label: 'بدء السباق' });
+  if (/اوقف|توقف|إيقاف\s*مؤقت/.test(prompt)) actions.push({ type: 'race:pause', label: 'إيقاف مؤقت' });
+  if (/صفر|إعادة\s*السباق|جولة\s*جديدة/.test(prompt)) actions.push({ type: 'race:reset', label: 'إعادة ضبط السباق' });
+  if (/سريع|سرعة|مضاعف|حماس/.test(prompt)) actions.push({ type: 'speed:set', value: 2.2, label: 'رفع السرعة إلى 2.2x' });
+  if (/بطي|خفف\s*السرعة|هاد[ئء]/.test(prompt)) actions.push({ type: 'speed:set', value: 0.9, label: 'خفض السرعة إلى 0.9x' });
+  if (/مؤثر|كتم|صوت/.test(prompt)) actions.push({ type: 'audio:toggleWelcome', label: 'تبديل صوت الترحيب' });
+  if (/تجربة|وهمي/.test(prompt)) actions.push({ type: 'simulate:gift', label: 'محاكاة هدية عشوائية' });
+
+  let reply = '';
+  if (GEMINI_API_KEY) {
+    try {
+      const apiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              role: 'user',
+              parts: [{
+                text: `أنت مساعد داخل لوحة تحكم لعبة سباق سيارات لـ 22 دولة عربية على بث تيك توك. أجب باختصار شديد باللهجة العربية الواضحة (جملة أو جملتين فقط).\nحالة اللعبة: ${state.mode}، الجولة #${state.roundNumber}، السرعة ${state.speedMultiplier}x.\nطلب المستخدم: ${prompt}`,
+              }],
+            }],
+          }),
+        }
+      );
+      const data = await apiRes.json();
+      reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+    } catch (_) {
+      reply = '';
+    }
+  }
+
+  if (!reply) {
+    reply = actions.length
+      ? `تم فهم الأمر: ${actions.map((a) => a.label).join('، ')}.`
+      : `يمكنك التحكم بالسباق (ابدأ، إيقاف، رفع السرعة، خفض السرعة، تجربة هدية) أو ربط GEMINI_API_KEY على Railway للذكاء الكامل.`;
+  }
+
+  const perm = state.permissions.aiCommands || 'once';
+  if (perm === 'deny') {
+    pushAudit('AI', prompt, 'denied');
+    return res.json({ ok: false, reply, error: 'صلاحية أوامر AI مضبوطة على (رفض)' });
+  }
+
+  if (perm === 'always' && actions.length) {
+    for (const act of actions) applyQuickAction(act);
+    pushAudit('AI', `${prompt} → ${actions.map((a) => a.label).join(', ')}`, 'allowed');
+    return res.json({ ok: true, executed: true, reply, actions });
+  }
+
+  pushAudit('AI', prompt, 'pending');
+  return res.json({ ok: true, executed: false, needsApproval: actions.length > 0, reply, actions });
+});
+
+function applyQuickAction(act) {
+  if (act.type === 'race:start') startRace();
+  else if (act.type === 'race:pause') pauseRace();
+  else if (act.type === 'race:reset') resetRace(false);
+  else if (act.type === 'speed:set') {
+    state.speedMultiplier = Number(act.value) || 1.5;
+    emitState();
+  } else if (act.type === 'audio:toggleWelcome') {
+    state.audio.welcomeEnabled = !state.audio.welcomeEnabled;
+    emitState();
+  } else if (act.type === 'simulate:gift') {
+    const g = state.giftRules[Math.floor(Math.random() * state.giftRules.length)];
+    handleIncomingGift('مشاهد تجريبي', g.name, g.coins);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Socket.IO Events (Read-only for /game, Token-protected for /control actions)
+// ---------------------------------------------------------------------------
+io.on('connection', (socket) => {
+  const isController = !CONTROL_PIN || isValidToken(socket.handshake.auth?.token);
+  socket.emit('state:sync', getPublicState());
+
+  socket.on('ping:check', (cb) => {
+    if (typeof cb === 'function') cb({ ts: Date.now() });
+  });
+
+  function requireController(fn) {
+    return (...args) => {
+      if (!isController) {
+        socket.emit('auth:required', { error: 'غير مصرح — يرجى تسجيل الدخول برمز PIN' });
+        return;
+      }
+      fn(...args);
+    };
+  }
+
+  socket.on('tiktok:connect', requireController((username) => connectTikTok(username)));
+  socket.on('tiktok:disconnect', requireController(() => {
+    disconnectTikTok();
+    pushLog('system', 'تم قطع الاتصال ببث تيك توك يدوياً');
+    emitState();
+  }));
+  socket.on('tiktok:check', requireController(() => {
+    const realConnected = Boolean(tiktokClient && tiktokClient.isConnected);
+    state.tiktok.status = realConnected ? 'connected' : (tiktokClient ? state.tiktok.status : 'disconnected');
+    state.tiktok.lastCheckedAt = nowTimeStr();
+    io.emit('tiktok:status', state.tiktok);
+    pushLog('system', `فحص الحالة الحالية: ${state.tiktok.status}`);
+  }));
+
+  socket.on('race:start', requireController(() => startRace()));
+  socket.on('race:pause', requireController(() => pauseRace()));
+  socket.on('race:reset', requireController((nextRound) => {
+    if (state.permissions.resetAll === 'deny' && !nextRound) {
+      pushAudit('المالك', 'محاولة تصفير السباق (مرفوضة حسب الصلاحيات)', 'denied');
+      socket.emit('action:denied', { error: 'صلاحية التصفير الكامل مضبوطة على (رفض) من تبويب الأمان' });
+      return;
+    }
+    resetRace(Boolean(nextRound));
+  }));
+  socket.on('race:boostAll', requireController(() => {
+    if (state.killSwitch) return;
+    for (const code of state.activeCountries) advanceCountry(code, 5, 'تحكم', 'manual', 0);
+    pushLog('system', 'تعزيز يدوي لجميع السيارات');
+  }));
+  socket.on('race:forceWin', requireController((code) => {
+    if (state.killSwitch) return;
+    finishRace(code);
+  }));
+
+  socket.on('settings:update', requireController((patch = {}) => {
+    const touchesRaceRules =
+      patch.durationSec !== undefined ||
+      patch.speedMultiplier !== undefined ||
+      patch.autoRestartEnabled !== undefined ||
+      patch.autoRestartSec !== undefined ||
+      patch.happyHourActive !== undefined ||
+      patch.tieBreaker !== undefined ||
+      Array.isArray(patch.activeCountries);
+
+    if (touchesRaceRules && state.permissions.raceRules === 'deny') {
+      pushAudit('المالك', 'تعديل قواعد السباق (مرفوض حسب الصلاحيات)', 'denied');
+      socket.emit('action:denied', { error: 'صلاحية تعديل قواعد السباق مضبوطة على (رفض) من تبويب الأمان' });
+      return;
+    }
+
+    if (patch.durationSec) state.durationSec = Math.max(10, Math.min(300, Number(patch.durationSec)));
+    if (patch.speedMultiplier) state.speedMultiplier = Math.max(0.4, Math.min(5, Number(patch.speedMultiplier)));
+    if (patch.autoRestartEnabled !== undefined) state.autoRestartEnabled = Boolean(patch.autoRestartEnabled);
+    if (patch.autoRestartSec) state.autoRestartSec = Math.max(3, Math.min(60, Number(patch.autoRestartSec)));
+    if (patch.happyHourActive !== undefined) state.happyHourActive = Boolean(patch.happyHourActive);
+    if (patch.theme) state.theme = patch.theme;
+    if (patch.carStyle) state.carStyle = patch.carStyle;
+    if (patch.labelFormat) state.labelFormat = patch.labelFormat;
+    if (patch.showEffects !== undefined) state.showEffects = Boolean(patch.showEffects);
+    if (patch.cleanFullscreen !== undefined) state.cleanFullscreen = Boolean(patch.cleanFullscreen);
+    if (patch.tieBreaker) state.tieBreaker = patch.tieBreaker;
+    if (Array.isArray(patch.activeCountries) && patch.activeCountries.length > 0) {
+      state.activeCountries = patch.activeCountries.filter((code) => COUNTRIES.some((c) => c.code === code));
+    }
+    if (patch.audio && typeof patch.audio === 'object') {
+      state.audio = { ...state.audio, ...patch.audio };
+    }
+    if (patch.goal && typeof patch.goal === 'object') {
+      state.goal = { ...state.goal, ...patch.goal };
+    }
+    if (patch.cooldownSec !== undefined) state.cooldownSec = Math.max(0, Math.min(10, Number(patch.cooldownSec)));
+    if (patch.permissions && typeof patch.permissions === 'object') {
+      state.permissions = { ...state.permissions, ...patch.permissions };
+      pushAudit('المالك', 'تحديث صلاحيات التحكم والأمان', 'allowed');
+    }
+    if (Array.isArray(patch.giftRules)) state.giftRules = patch.giftRules;
+    if (Array.isArray(patch.keywordRules)) state.keywordRules = patch.keywordRules;
+    emitState();
+  }));
+
+  socket.on('security:killSwitch', requireController((enabled) => {
+    state.killSwitch = Boolean(enabled);
+    if (state.killSwitch) {
+      stopTimers();
+      if (autoBurstTimer) { clearInterval(autoBurstTimer); autoBurstTimer = null; }
+      pushAudit('المالك', 'تفعيل إيقاف الطوارئ (Kill Switch)', 'denied');
+    } else {
+      pushAudit('المالك', 'إلغاء إيقاف الطوارئ', 'allowed');
+    }
+    emitState();
+  }));
+
+  socket.on('ai:approveActions', requireController((actions = []) => {
+    if (state.killSwitch) return;
+    const safeList = Array.isArray(actions) ? actions.slice(0, 5) : [];
+    for (const act of safeList) applyQuickAction(act);
+    pushAudit('المالك', `موافقة على تنفيذ: ${safeList.map((a) => a.label).join(', ')}`, 'allowed');
+  }));
+
+  // Simulation / Test Mode Events (protected + blocked by killSwitch)
+  socket.on('simulate:join', requireController((name) => {
+    if (state.killSwitch) return;
+    handleIncomingJoin(name || 'أحمد العراقي');
+  }));
+  socket.on('simulate:comment', requireController(({ name, text } = {}) => {
+    if (state.killSwitch) return;
+    const pick = COUNTRIES[Math.floor(Math.random() * COUNTRIES.length)];
+    handleIncomingComment(name || 'متفاعل تجريبي', text || pick.name);
+  }));
+  socket.on('simulate:like', requireController(({ name, count } = {}) => {
+    if (state.killSwitch) return;
+    handleIncomingLike(name || 'متفاعل تجريبي', Number(count) || 15);
+  }));
+  socket.on('simulate:gift', requireController(({ name, giftName, coins } = {}) => {
+    if (state.killSwitch) return;
+    const g = state.giftRules[Math.floor(Math.random() * state.giftRules.length)];
+    handleIncomingGift(name || 'داعم تجريبي', giftName || g.name, Number(coins) || g.coins);
+  }));
+  socket.on('simulate:autoburst', requireController((enabled) => {
+    if (autoBurstTimer) {
+      clearInterval(autoBurstTimer);
+      autoBurstTimer = null;
+    }
+    if (enabled && !state.killSwitch) {
+      if (state.mode !== 'running') startRace();
+      autoBurstTimer = setInterval(() => {
+        if (state.mode !== 'running' || state.killSwitch) return;
+        const r = Math.random();
+        if (r < 0.25) handleIncomingJoin(`ضيف_${Math.floor(Math.random() * 999)}`);
+        else if (r < 0.7) {
+          const c = COUNTRIES[Math.floor(Math.random() * COUNTRIES.length)];
+          handleIncomingComment(`متابع_${Math.floor(Math.random() * 99)}`, c.name);
+        } else {
+          const g = state.giftRules[Math.floor(Math.random() * state.giftRules.length)];
+          handleIncomingGift(`داعم_${Math.floor(Math.random() * 99)}`, g.name, g.coins);
+        }
+      }, 650);
+      pushLog('system', 'تشغيل البث الوهمي التلقائي لاختبار الضغط');
+    } else {
+      pushLog('system', 'إيقاف البث الوهمي التلقائي');
+    }
+  }));
+
+  // Trigger relayed media overlay on iPad 9
+  socket.on('media:trigger', requireController((payload = {}) => {
+    const id = String(payload?.id || '');
+    const relay = mediaRelay.get(id);
+    if (relay) {
+      io.emit('media:play', {
+        id: relay.id,
+        name: relay.name,
+        type: relay.type,
+        url: `/api/media/${encodeURIComponent(relay.id)}`,
+        durationSec: relay.durationSec,
+        trigger: relay.trigger,
+      });
+      pushLog('system', `تشغيل وسيط على الآيباد: ${relay.name}`);
+    } else {
+      io.emit('media:play', { id, name: String(payload?.name || 'ملف مخصص').slice(0, 80) });
+      pushLog('system', `معاينة وسيط (غير مرفوع للخادم بعد): ${payload?.name || 'ملف مخصص'}`);
+    }
+  }));
+});
+
+// Export helper for automated testing if required
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`Arab Race Live server listening on http://localhost:${PORT}`);
+    console.log(`- iPad 9 Game Screen:     http://localhost:${PORT}/game`);
+    console.log(`- Galaxy A10 Control:     http://localhost:${PORT}/control`);
+  });
+}
+
+module.exports = { app, server, io, matchCountry, normalizeText };
