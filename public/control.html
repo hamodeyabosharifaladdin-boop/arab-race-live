@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>لوحة التحكم — سامسونج جالاكسي A10</title>
+  <link rel="stylesheet" href="/css/theme.css" />
+  <style>
+    body {
+      padding: 8px 8px 74px;
+      max-width: 560px;
+      margin: 0 auto;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 10px;
+      border-radius: 12px;
+      background: linear-gradient(90deg, #162ae1, #26a9d2);
+      border: 1.5px solid var(--gold);
+      margin-bottom: 10px;
+    }
+    .header h1 { margin: 0; font-size: 16px; }
+    .tab-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: rgba(9, 18, 56, 0.98);
+      border-top: 2px solid var(--gold);
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      z-index: 30;
+      padding: 4px 2px;
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 6px 2px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      cursor: pointer;
+    }
+    .tab-btn.active { color: var(--gold); }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .log-box {
+      max-height: 150px;
+      overflow-y: auto;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .log-item {
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.32);
+      border-right: 3px solid var(--turquoise);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .log-item.gift { border-right-color: var(--gold); }
+    .log-item.comment { border-right-color: var(--green); }
+    .log-item.join { border-right-color: var(--turquoise); }
+    .chip-row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+    .chip {
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(38, 169, 210, 0.2);
+      border: 1px solid rgba(38, 169, 210, 0.6);
+      font-size: 12px;
+      color: #fff;
+      cursor: pointer;
+    }
+    .section-title { font-size: 14px; font-weight: 800; color: var(--gold); margin: 0 0 8px; }
+    .country-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+      max-height: 200px;
+      overflow-y: auto;
+    }
+    .country-pill {
+      padding: 5px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.3);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+    }
+    .country-pill.on { border-color: var(--green); background: rgba(72, 168, 40, 0.25); }
+    .status-banner {
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(229, 57, 53, 0.22);
+      border: 1px solid #e53935;
+      color: #ffd3d1;
+      font-size: 12px;
+      margin-bottom: 8px;
+    }
+  </style>
+</head>
+<body class="lite-mode">
+  <!-- PIN Lock Modal -->
+  <div class="card hidden" id="pinLockBox" style="margin-top:40px;text-align:center;">
+    <h2 class="section-title">🔐 لوحة التحكم محمية</h2>
+    <p class="muted" style="margin-top:0;">أدخل رمز الدخول (PIN) لتفعيل التحكم الآمن</p>
+    <input type="password" id="pinInput" inputmode="numeric" placeholder="أدخل رمز الدخول (PIN)" style="text-align:center;margin-bottom:10px;" />
+    <button class="btn btn-gold" style="width:100%;" id="pinSubmitBtn">دخول</button>
+    <p class="muted" id="pinError" style="color:#ff9d9a;"></p>
+  </div>
+
+  <div id="appWrap" class="hidden">
+    <div class="header">
+      <h1>🎮 لوحة تحكم سباق الدول</h1>
+      <div class="row">
+        <span class="badge badge-off" id="liveBadge">مغلق</span>
+        <span class="badge" id="pingBadge">--ms</span>
+      </div>
+    </div>
+
+    <div id="actionErrorBanner" class="status-banner hidden"></div>
+
+    <!-- AI Quick Search Bar -->
+    <div class="card" style="padding:8px;">
+      <div class="row">
+        <input type="text" id="aiSearchInput" placeholder="🔎 بحث ذكي أو أمر سريع (مثال: ابدأ السباق، سرعة، صوت)..." />
+        <button class="btn btn-cyan btn-sm" id="aiSearchBtn">نفّذ</button>
+      </div>
+      <div id="aiReplyBox" class="muted hidden" style="margin-top:6px;color:#ffe28a;"></div>
+    </div>
+
+    <!-- TAB 1: HOME (LIVE & TEST) -->
+    <section class="tab-panel active" id="tab-home">
+      <div class="card">
+        <div class="section-title">📡 ربط تيك توك والفحص</div>
+        <div class="row" style="margin-bottom:8px;">
+          <input type="text" id="tiktokUser" placeholder="اسم مستخدم تيك توك (بدون @)" />
+          <button class="btn btn-green btn-sm" id="connectBtn">ربط</button>
+          <button class="btn btn-danger btn-sm" id="disconnectBtn">فصل</button>
+        </div>
+        <div class="row" style="justify-content:space-between;">
+          <span class="muted" id="lastCheckText">آخر فحص: --</span>
+          <button class="btn btn-cyan btn-sm" id="autoCheckBtn">فحص الحالة الآن</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🏁 التحكم الفوري بالسباق</div>
+        <div class="grid-2" style="margin-bottom:8px;">
+          <button class="btn btn-green" id="startRaceBtn">▶️ ابدأ السباق</button>
+          <button class="btn btn-gold" id="pauseRaceBtn">⏸️ إيقاف مؤقت</button>
+        </div>
+        <div class="grid-3">
+          <button class="btn btn-cyan btn-sm" id="boostAllBtn">🚀 تعزيز الكل</button>
+          <button class="btn btn-sm" id="nextRoundBtn">⏭️ جولة تالية</button>
+          <button class="btn btn-danger btn-sm" id="resetRaceBtn">🔄 تصفير</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🧪 وضع التجربة (Test Mode)</div>
+        <div class="grid-2" style="margin-bottom:8px;">
+          <button class="btn btn-cyan btn-sm" id="simJoinBtn">👋 محاكاة دخول</button>
+          <button class="btn btn-cyan btn-sm" id="simCommentBtn">💬 محاكاة تعليق</button>
+          <button class="btn btn-gold btn-sm" id="simGiftBtn">🎁 محاكاة هدية</button>
+          <button class="btn btn-green btn-sm" id="simBurstBtn">🔥 بث وهمي تلقائي</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+          <div class="section-title" style="margin:0;">📋 السجل المصغّر المباشر</div>
+          <div class="chip-row" style="margin:0;">
+            <span class="chip" data-filter="all">الكل</span>
+            <span class="chip" data-filter="gift">هدايا</span>
+            <span class="chip" data-filter="comment">تعليقات</span>
+            <span class="chip" data-filter="join">دخول</span>
+          </div>
+        </div>
+        <div class="log-box" id="liveLogBox"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: RACE & RULES -->
+    <section class="tab-panel" id="tab-race">
+      <div class="card">
+        <div class="section-title">⏱️ إعدادات وقواعد الجولة</div>
+        <div class="grid-2" style="margin-bottom:8px;">
+          <label class="muted">مدة الجولة (ثانية)
+            <input type="number" id="durationInput" value="30" min="10" max="300" />
+          </label>
+          <label class="muted">سرعة السيارات (<span id="speedVal">1.5x</span>)
+            <input type="range" id="speedRange" min="0.5" max="4" step="0.1" value="1.5" />
+          </label>
+        </div>
+        <div class="grid-2" style="margin-bottom:8px;">
+          <button class="btn btn-sm btn-gold" id="happyHourBtn">⚡ Happy Hour (x2)</button>
+          <button class="btn btn-sm btn-cyan" id="autoRestartBtn">🔁 إعادة تلقائية: مفعّل</button>
+        </div>
+        <div class="section-title" style="margin-top:8px;">أوضاع جاهزة (Presets)</div>
+        <div class="grid-3">
+          <button class="btn btn-sm" id="presetCalm">هادئ</button>
+          <button class="btn btn-sm btn-cyan" id="presetFast">حماس سريع</button>
+          <button class="btn btn-sm btn-gold" id="presetFinal">نهائي</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🎨 مظهر المضمار على الآيباد 9</div>
+        <div class="grid-2">
+          <select id="themeSelect">
+            <option value="day">نهاري زاهٍ</option>
+            <option value="neon">ليلي نيون</option>
+            <option value="desert">صحراوي ذهبي</option>
+            <option value="coastal">ساحلي فيروزي</option>
+          </select>
+          <select id="labelFormatSelect">
+            <option value="both">علم + رمز + اسم</option>
+            <option value="ar">علم + اسم عربي</option>
+            <option value="code">علم + رمز</option>
+            <option value="flag">علم فقط</option>
+          </select>
+        </div>
+        <button class="btn btn-sm btn-cyan" id="toggleCleanFs" style="width:100%;margin-top:8px;">ملء شاشة صافي على الآيباد</button>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🌍 الدول المشاركة (22 دولة عربية)</div>
+        <div class="country-grid" id="countryGrid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: GIFTS & MEDIA -->
+    <section class="tab-panel" id="tab-media">
+      <div class="card">
+        <div class="section-title">🎁 قواعد الهدايا والأيقونات</div>
+        <div id="giftRulesList" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <div class="row" style="margin-top:8px;">
+          <input type="text" id="newGiftName" placeholder="اسم الهدية" />
+          <input type="number" id="newGiftCoins" placeholder="العملات" style="max-width:90px;" />
+          <input type="number" id="newGiftBoost" placeholder="الدفعة" style="max-width:90px;" />
+          <button class="btn btn-green btn-sm" id="addGiftBtn">+</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">📁 مكتبة الوسائط (مزامنة مع الآيباد 9 ≤ 10MB)</div>
+        <p class="muted">تُحفظ محلياً في IndexedDB وتُزامَن مؤقتاً مع الخادم ليشغّلها الآيباد 9 فوراً (الحد الأقصى للمزامنة 10MB للملف / 25MB إجمالي).</p>
+        <input type="file" id="mediaUpload" accept="audio/mpeg,audio/*,video/*,image/gif,image/svg+xml,image/*" style="margin-bottom:8px;" />
+        <div class="grid-2" style="margin-bottom:8px;">
+          <select id="mediaTrigger">
+            <option value="manual">تشغيل يدوي</option>
+            <option value="join">عند الدخول</option>
+            <option value="gift">عند هدية</option>
+            <option value="win">عند الفوز</option>
+            <option value="icon">أيقونة مخصصة</option>
+          </select>
+          <input type="number" id="mediaDuration" value="5" min="1" max="30" placeholder="المدة بالثواني" />
+        </div>
+        <div class="grid-2">
+          <button class="btn btn-cyan btn-sm" id="saveMediaBtn">حفظ ومزامنة مع الآيباد</button>
+          <button class="btn btn-gold btn-sm" id="syncAllMediaBtn">إعادة مزامنة الكل</button>
+        </div>
+        <div id="mediaList" style="margin-top:10px;display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: VOICE & AI -->
+    <section class="tab-panel" id="tab-ai">
+      <div class="card">
+        <div class="section-title">🎙️ الصوت والترحيب الذكي</div>
+        <div class="grid-2" style="margin-bottom:8px;">
+          <button class="btn btn-sm btn-green" id="toggleSfx">المؤثرات: مفعّل</button>
+          <button class="btn btn-sm btn-cyan" id="toggleWelcome">الترحيب: مفعّل</button>
+        </div>
+        <label class="muted">قالب جملة الترحيب ({name} = اسم المتابع)
+          <input type="text" id="welcomeTpl" value="أهلاً بك يا {name} في سباق الدول العربية!" />
+        </label>
+        <div class="grid-2" style="margin-top:8px;">
+          <label class="muted">السرعة (<span id="ttsRateVal">1.05</span>)
+            <input type="range" id="ttsRate" min="0.7" max="1.6" step="0.05" value="1.05" />
+          </label>
+          <label class="muted">النبرة (<span id="ttsPitchVal">1.0</span>)
+            <input type="range" id="ttsPitch" min="0.6" max="1.5" step="0.05" value="1.0" />
+          </label>
+        </div>
+        <button class="btn btn-gold btn-sm" style="width:100%;margin-top:8px;" id="saveAudioBtn">حفظ إعدادات الصوت</button>
+      </div>
+
+      <div class="card">
+        <div class="section-title">🤖 وضع AI للتحكم عن بُعد</div>
+        <div class="chip-row">
+          <span class="chip" data-ai="ابدأ السباق">ابدأ السباق</span>
+          <span class="chip" data-ai="رفع السرعة">رفع السرعة</span>
+          <span class="chip" data-ai="خفف السرعة">خفف السرعة</span>
+          <span class="chip" data-ai="تجربة هدية">تجربة هدية</span>
+        </div>
+        <div id="aiApprovalBox" class="card hidden" style="background:rgba(245,195,66,0.15);border-color:var(--gold);">
+          <div id="aiApprovalText" style="font-size:13px;margin-bottom:8px;"></div>
+          <div class="grid-3">
+            <button class="btn btn-green btn-sm" id="approveOnceBtn">سماح مرة</button>
+            <button class="btn btn-cyan btn-sm" id="approveAlwaysBtn">موافق دائماً</button>
+            <button class="btn btn-danger btn-sm" id="approveDenyBtn">رفض</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: SECURITY & REPORTS -->
+    <section class="tab-panel" id="tab-sec">
+      <div class="card">
+        <div class="section-title">🛡️ الأمان والصلاحيات الثلاثية</div>
+        <button class="btn btn-danger" style="width:100%;margin-bottom:10px;" id="killSwitchBtn">🚨 إيقاف طارئ (Kill Switch)</button>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <div class="row" style="justify-content:space-between;">
+            <span class="muted">أوامر AI عن بُعد</span>
+            <select id="permAI" style="max-width:150px;">
+              <option value="always">موافق دائماً</option>
+              <option value="once">سماح لمرة واحدة</option>
+              <option value="deny">رفض</option>
+            </select>
+          </div>
+          <div class="row" style="justify-content:space-between;">
+            <span class="muted">تعديل قواعد السباق</span>
+            <select id="permRace" style="max-width:150px;">
+              <option value="always">موافق دائماً</option>
+              <option value="once">سماح لمرة واحدة</option>
+              <option value="deny">رفض</option>
+            </select>
+          </div>
+          <div class="row" style="justify-content:space-between;">
+            <span class="muted">تصفير كامل</span>
+            <select id="permReset" style="max-width:150px;">
+              <option value="deny">رفض</option>
+              <option value="once">سماح لمرة واحدة</option>
+              <option value="always">موافق دائماً</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2" style="margin-top:8px;">
+          <button class="btn btn-sm btn-cyan" id="toggleLiteBtn">الأداء الخفيف: مفعّل</button>
+          <button class="btn btn-sm" id="logoutBtn">🔒 قفل اللوحة</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">📊 التقارير وسجل التدقيق</div>
+        <div class="grid-2" style="margin-bottom:8px;">
+          <button class="btn btn-gold btn-sm" id="exportReportBtn">تصدير التقرير (JSON)</button>
+          <span class="badge badge-live" style="justify-content:center;" id="pinStatusBadge">الحماية: قيد الفحص</span>
+        </div>
+        <div class="log-box" id="auditLogBox"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 5 Clean Bottom Tabs for Samsung Galaxy A10 -->
+  <nav class="tab-bar hidden" id="tabBar">
+    <button class="tab-btn active" data-tab="home"><span>📡</span><span>الرئيسية</span></button>
+    <button class="tab-btn" data-tab="race"><span>🏁</span><span>السباق</span></button>
+    <button class="tab-btn" data-tab="media"><span>🎁</span><span>الوسائط</span></button>
+    <button class="tab-btn" data-tab="ai"><span>🤖</span><span>الصوت و AI</span></button>
+    <button class="tab-btn" data-tab="sec"><span>🛡️</span><span>الأمان</span></button>
+  </nav>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/db.js"></script>
+  <script>
+    let socket = null;
+    let appState = null;
+    let logFilter = 'all';
+    let pendingAiActions = [];
+    let authToken = localStorage.getItem('ar_control_token') || '';
+    let lastCountriesKey = '';
+    let lastGiftsKey = '';
+    let speedDebounceTimer = null;
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showBanner(msg) {
+      const el = document.getElementById('actionErrorBanner');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(showBanner._t);
+      showBanner._t = setTimeout(() => el.classList.add('hidden'), 4000);
+    }
+
+    function showLockScreen(errMsg = '') {
+      document.getElementById('appWrap').classList.add('hidden');
+      document.getElementById('tabBar').classList.add('hidden');
+      document.getElementById('pinLockBox').classList.remove('hidden');
+      document.getElementById('pinError').textContent = errMsg;
+    }
+
+    function showControlApp(pinRequired) {
+      document.getElementById('pinLockBox').classList.add('hidden');
+      document.getElementById('appWrap').classList.remove('hidden');
+      document.getElementById('tabBar').classList.remove('hidden');
+      const badge = document.getElementById('pinStatusBadge');
+      badge.textContent = pinRequired ? 'محمي بـ PIN' : 'بدون PIN (للتجربة)';
+      badge.className = pinRequired ? 'badge badge-live' : 'badge badge-warn';
+    }
+
+    function connectSocket() {
+      if (socket) {
+        try { socket.disconnect(); } catch (_) {}
+      }
+      socket = io({ auth: { token: authToken } });
+
+      socket.on('state:sync', renderState);
+      socket.on('log:event', (e) => {
+        if (!appState) return;
+        appState.liveLog.unshift(e);
+        if (appState.liveLog.length > 30) appState.liveLog.pop();
+        renderLogs(appState.liveLog);
+      });
+      socket.on('audit:event', (a) => {
+        if (!appState) return;
+        appState.auditLog.unshift(a);
+        renderAudit(appState.auditLog);
+      });
+      socket.on('auth:required', (d) => {
+        localStorage.removeItem('ar_control_token');
+        authToken = '';
+        showLockScreen(d?.error || 'انتهت الجلسة — أدخل رمز الدخول');
+      });
+      socket.on('action:denied', (d) => showBanner(d?.error || 'هذا الإجراء مرفوض حسب الصلاحيات'));
+      socket.on('disconnect', () => {
+        if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+      });
+    }
+
+    async function checkAuthOnLoad() {
+      try {
+        const res = await fetch('/api/auth/verify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { 'x-control-token': authToken } : {}),
+          },
+          body: JSON.stringify({}),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          if (data.token) {
+            authToken = data.token;
+            localStorage.setItem('ar_control_token', authToken);
+          }
+          showControlApp(Boolean(data.required));
+          connectSocket();
+          refreshMediaList();
+        } else {
+          showLockScreen('');
+        }
+      } catch (_) {
+        showLockScreen('تعذر الاتصال بالخادم — تحقق من الإنترنت');
+      }
+    }
+
+    async function submitPin() {
+      const pin = document.getElementById('pinInput').value.trim();
+      const errEl = document.getElementById('pinError');
+      errEl.textContent = '';
+      if (!pin) {
+        errEl.textContent = 'أدخل رمز الدخول أولاً';
+        return;
+      }
+      try {
+        const res = await fetch('/api/auth/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          authToken = data.token || '';
+          localStorage.setItem('ar_control_token', authToken);
+          document.getElementById('pinInput').value = '';
+          showControlApp(Boolean(data.required));
+          connectSocket();
+          refreshMediaList();
+        } else {
+          errEl.textContent = data.error || 'رمز الدخول غير صحيح';
+        }
+      } catch (_) {
+        errEl.textContent = 'خطأ في الاتصال بالخادم';
+      }
+    }
+
+    document.getElementById('pinSubmitBtn').addEventListener('click', submitPin);
+    document.getElementById('pinInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') submitPin();
+    });
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: authToken ? { 'x-control-token': authToken } : {},
+        });
+      } catch (_) {}
+      localStorage.removeItem('ar_control_token');
+      authToken = '';
+      if (socket) socket.disconnect();
+      showLockScreen('تم قفل لوحة التحكم');
+    });
+
+    // Restore saved TikTok username
+    const savedUser = localStorage.getItem('ar_tiktok_user') || '';
+    if (savedUser) document.getElementById('tiktokUser').value = savedUser;
+
+    // Tabs switching
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+      });
+    });
+
+    // Ping monitor
+    setInterval(() => {
+      if (!socket || !socket.connected) return;
+      const start = Date.now();
+      socket.emit('ping:check', () => {
+        document.getElementById('pingBadge').textContent = `${Date.now() - start}ms`;
+      });
+    }, 5000);
+
+    // Log filter chips
+    document.querySelectorAll('[data-filter]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        logFilter = chip.dataset.filter;
+        renderLogs(appState?.liveLog || []);
+      });
+    });
+
+    function renderLogs(logs) {
+      const box = document.getElementById('liveLogBox');
+      const items = logFilter === 'all' ? logs : logs.filter((l) => l.type === logFilter);
+      box.innerHTML = items.slice(0, 10).map((l) => `
+        <div class="log-item ${escapeHtml(l.type)}">
+          <span>${escapeHtml(l.text)}</span>
+          <span class="muted">${escapeHtml(l.time)}</span>
+        </div>
+      `).join('') || '<div class="muted">لا توجد أحداث بعد</div>';
+    }
+
+    function renderAudit(audits) {
+      const box = document.getElementById('auditLogBox');
+      box.innerHTML = (audits || []).slice(0, 12).map((a) => `
+        <div class="log-item ${a.status === 'denied' ? 'gift' : 'comment'}">
+          <span><b>${escapeHtml(a.actor)}:</b> ${escapeHtml(a.action)}</span>
+          <span class="muted">${escapeHtml(a.time)}</span>
+        </div>
+      `).join('') || '<div class="muted">لا يوجد سجل أمني بعد</div>';
+    }
+
+    function renderCountries(s) {
+      const key = JSON.stringify(s.activeCountries);
+      if (key === lastCountriesKey) return;
+      lastCountriesKey = key;
+
+      const grid = document.getElementById('countryGrid');
+      grid.innerHTML = s.countries.map((c) => {
+        const on = s.activeCountries.includes(c.code);
+        return `<div class="country-pill ${on ? 'on' : ''}" data-code="${escapeHtml(c.code)}">${escapeHtml(c.flag)} <span>${escapeHtml(c.name)}</span></div>`;
+      }).join('');
+      grid.querySelectorAll('.country-pill').forEach((el) => {
+        el.addEventListener('click', () => {
+          const code = el.dataset.code;
+          const set = new Set(appState.activeCountries);
+          if (set.has(code) && set.size > 2) set.delete(code);
+          else set.add(code);
+          socket?.emit('settings:update', { activeCountries: Array.from(set) });
+        });
+      });
+    }
+
+    function renderGiftRules(rules) {
+      const key = JSON.stringify(rules || []);
+      if (key === lastGiftsKey) return;
+      lastGiftsKey = key;
+
+      document.getElementById('giftRulesList').innerHTML = (rules || []).map((g, i) => `
+        <div class="log-item gift">
+          <span>${escapeHtml(g.icon || '🎁')} <b>${escapeHtml(g.name)}</b> — ${escapeHtml(g.coins)} عملة → +${escapeHtml(g.boost)} دفعة</span>
+          <button class="btn btn-danger btn-sm" data-del-gift="${i}">حذف</button>
+        </div>
+      `).join('');
+      document.querySelectorAll('[data-del-gift]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const next = [...appState.giftRules];
+          next.splice(Number(btn.dataset.delGift), 1);
+          socket?.emit('settings:update', { giftRules: next });
+        });
+      });
+    }
+
+    async function uploadFileToRelay(record) {
+      if (record.size > 10 * 1024 * 1024) {
+        throw new Error('حجم الملف يتجاوز حد المزامنة الفورية (10 MB)');
+      }
+      const res = await fetch('/api/media/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': record.type || 'application/octet-stream',
+          'x-media-id': record.id,
+          'x-media-name': encodeURIComponent(record.name),
+          'x-media-type': record.type || 'application/octet-stream',
+          'x-media-trigger': record.trigger || 'manual',
+          'x-media-duration': String(record.durationSec || 5),
+          ...(authToken ? { 'x-control-token': authToken } : {}),
+        },
+        body: record.blob,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'فشل رفع الملف للخادم');
+      return data.item;
+    }
+
+    async function refreshMediaList() {
+      if (!window.ArabRaceDB) return;
+      const files = await window.ArabRaceDB.listMediaFiles();
+      const relayIds = new Set((appState?.relayMedia || []).map((m) => m.id));
+      document.getElementById('mediaList').innerHTML = files.map((f) => {
+        const synced = relayIds.has(f.id) ? 'متزامن' : 'محلي فقط';
+        return `
+        <div class="log-item">
+          <span>${escapeHtml(f.name)} (${(f.size / 1024).toFixed(0)}KB · ${escapeHtml(f.trigger)} · ${synced})</span>
+          <div class="row">
+            <button class="btn btn-cyan btn-sm" data-play="${escapeHtml(f.id)}" data-name="${escapeHtml(f.name)}">معاينة</button>
+            <button class="btn btn-danger btn-sm" data-del-media="${escapeHtml(f.id)}">×</button>
+          </div>
+        </div>
+      `;
+      }).join('') || '<div class="muted">لا توجد ملفات محفوظة بعد</div>';
+      document.querySelectorAll('[data-play]').forEach((b) => {
+        b.addEventListener('click', () => socket?.emit('media:trigger', { id: b.dataset.play, name: b.dataset.name }));
+      });
+      document.querySelectorAll('[data-del-media]').forEach((b) => {
+        b.addEventListener('click', async () => {
+          const id = b.dataset.delMedia;
+          await window.ArabRaceDB.deleteMediaFile(id);
+          await fetch(`/api/media/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            headers: authToken ? { 'x-control-token': authToken } : {},
+          }).catch(() => {});
+          refreshMediaList();
+        });
+      });
+    }
+
+    function renderState(s) {
+      appState = s;
+      const liveBadge = document.getElementById('liveBadge');
+      if (s.tiktok.status === 'connected') {
+        liveBadge.textContent = `مباشر (${s.tiktok.viewers || 0})`;
+        liveBadge.className = 'badge badge-live';
+      } else if (s.tiktok.status === 'connecting') {
+        liveBadge.textContent = 'جاري الربط...';
+        liveBadge.className = 'badge badge-warn';
+      } else {
+        liveBadge.textContent = 'البث مغلق';
+        liveBadge.className = 'badge badge-off';
+      }
+      document.getElementById('lastCheckText').textContent = `آخر فحص: ${s.tiktok.lastCheckedAt || '--'}`;
+      document.getElementById('durationInput').value = s.durationSec;
+      document.getElementById('speedRange').value = s.speedMultiplier;
+      document.getElementById('speedVal').textContent = `${s.speedMultiplier}x`;
+      document.getElementById('autoRestartBtn').textContent = `🔁 إعادة تلقائية: ${s.autoRestartEnabled ? 'مفعّل' : 'متوقف'}`;
+      document.getElementById('happyHourBtn').textContent = s.happyHourActive ? '⚡ Happy Hour: شغّال' : '⚡ Happy Hour (x2)';
+      document.getElementById('themeSelect').value = s.theme;
+      document.getElementById('labelFormatSelect').value = s.labelFormat;
+      document.getElementById('toggleSfx').textContent = `المؤثرات: ${s.audio.sfxEnabled ? 'مفعّل' : 'مكتوم'}`;
+      document.getElementById('toggleWelcome').textContent = `الترحيب: ${s.audio.welcomeEnabled ? 'مفعّل' : 'مكتوم'}`;
+      document.getElementById('permAI').value = s.permissions.aiCommands;
+      document.getElementById('permRace').value = s.permissions.raceRules;
+      document.getElementById('permReset').value = s.permissions.resetAll;
+      document.getElementById('killSwitchBtn').textContent = s.killSwitch
+        ? '✅ إلغاء إيقاف الطوارئ'
+        : '🚨 إيقاف طارئ (Kill Switch)';
+
+      renderLogs(s.liveLog);
+      renderAudit(s.auditLog);
+      renderCountries(s);
+      renderGiftRules(s.giftRules);
+    }
+
+    // Actions wiring
+    document.getElementById('connectBtn').addEventListener('click', () => {
+      const u = document.getElementById('tiktokUser').value.trim();
+      localStorage.setItem('ar_tiktok_user', u);
+      socket?.emit('tiktok:connect', u);
+    });
+    document.getElementById('disconnectBtn').addEventListener('click', () => socket?.emit('tiktok:disconnect'));
+    document.getElementById('autoCheckBtn').addEventListener('click', () => socket?.emit('tiktok:check'));
+
+    document.getElementById('startRaceBtn').addEventListener('click', () => socket?.emit('race:start'));
+    document.getElementById('pauseRaceBtn').addEventListener('click', () => socket?.emit('race:pause'));
+    document.getElementById('boostAllBtn').addEventListener('click', () => socket?.emit('race:boostAll'));
+    document.getElementById('nextRoundBtn').addEventListener('click', () => socket?.emit('race:reset', true));
+    document.getElementById('resetRaceBtn').addEventListener('click', () => {
+      if (confirm('هل تريد تصفير السباق الحالي؟')) socket?.emit('race:reset', false);
+    });
+
+    // Test Mode
+    let burstOn = false;
+    document.getElementById('simJoinBtn').addEventListener('click', () => socket?.emit('simulate:join', 'أحمد البصري'));
+    document.getElementById('simCommentBtn').addEventListener('click', () => socket?.emit('simulate:comment', {}));
+    document.getElementById('simGiftBtn').addEventListener('click', () => socket?.emit('simulate:gift', {}));
+    document.getElementById('simBurstBtn').addEventListener('click', (e) => {
+      burstOn = !burstOn;
+      socket?.emit('simulate:autoburst', burstOn);
+      e.target.textContent = burstOn ? '⏹️ إيقاف الوهمي' : '🔥 بث وهمي تلقائي';
+    });
+
+    // Race settings (debounced slider for Samsung Galaxy A10 smoothness)
+    document.getElementById('durationInput').addEventListener('change', (e) => socket?.emit('settings:update', { durationSec: Number(e.target.value) }));
+    document.getElementById('speedRange').addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      document.getElementById('speedVal').textContent = `${v}x`;
+      clearTimeout(speedDebounceTimer);
+      speedDebounceTimer = setTimeout(() => {
+        socket?.emit('settings:update', { speedMultiplier: v });
+      }, 180);
+    });
+    document.getElementById('happyHourBtn').addEventListener('click', () => socket?.emit('settings:update', { happyHourActive: !appState.happyHourActive }));
+    document.getElementById('autoRestartBtn').addEventListener('click', () => socket?.emit('settings:update', { autoRestartEnabled: !appState.autoRestartEnabled }));
+    document.getElementById('presetCalm').addEventListener('click', () => socket?.emit('settings:update', { durationSec: 45, speedMultiplier: 0.9, happyHourActive: false }));
+    document.getElementById('presetFast').addEventListener('click', () => socket?.emit('settings:update', { durationSec: 25, speedMultiplier: 2.0, happyHourActive: false }));
+    document.getElementById('presetFinal').addEventListener('click', () => socket?.emit('settings:update', { durationSec: 30, speedMultiplier: 2.4, happyHourActive: true }));
+    document.getElementById('themeSelect').addEventListener('change', (e) => socket?.emit('settings:update', { theme: e.target.value }));
+    document.getElementById('labelFormatSelect').addEventListener('change', (e) => socket?.emit('settings:update', { labelFormat: e.target.value }));
+    document.getElementById('toggleCleanFs').addEventListener('click', () => socket?.emit('settings:update', { cleanFullscreen: !appState.cleanFullscreen }));
+
+    // Gift rules
+    document.getElementById('addGiftBtn').addEventListener('click', () => {
+      const name = document.getElementById('newGiftName').value.trim();
+      const coins = Number(document.getElementById('newGiftCoins').value) || 1;
+      const boost = Number(document.getElementById('newGiftBoost').value) || 5;
+      if (!name) return;
+      socket?.emit('settings:update', { giftRules: [...appState.giftRules, { id: `g_${Date.now()}`, name, coins, boost, icon: '🎁' }] });
+      document.getElementById('newGiftName').value = '';
+    });
+
+    // Media Library (IndexedDB + Server Relay for iPad 9)
+    document.getElementById('saveMediaBtn').addEventListener('click', async () => {
+      const input = document.getElementById('mediaUpload');
+      const file = input.files?.[0];
+      if (!file) return alert('اختر ملفاً أولاً');
+      try {
+        const record = await window.ArabRaceDB.saveMediaFile(file, {
+          trigger: document.getElementById('mediaTrigger').value,
+          durationSec: Number(document.getElementById('mediaDuration').value) || 5,
+        });
+        input.value = '';
+        await uploadFileToRelay(record).catch((err) => showBanner(err.message));
+        refreshMediaList();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+    document.getElementById('syncAllMediaBtn').addEventListener('click', async () => {
+      if (!window.ArabRaceDB) return;
+      const files = await window.ArabRaceDB.listMediaFiles();
+      let okCount = 0;
+      for (const f of files) {
+        try {
+          await uploadFileToRelay(f);
+          okCount += 1;
+        } catch (_) {}
+      }
+      showBanner(`تمت مزامنة ${okCount} من ${files.length} ملفاً مع الآيباد 9`);
+      refreshMediaList();
+    });
+
+    // Audio
+    document.getElementById('toggleSfx').addEventListener('click', () => socket?.emit('settings:update', { audio: { sfxEnabled: !appState.audio.sfxEnabled } }));
+    document.getElementById('toggleWelcome').addEventListener('click', () => socket?.emit('settings:update', { audio: { welcomeEnabled: !appState.audio.welcomeEnabled } }));
+    document.getElementById('ttsRate').addEventListener('input', (e) => (document.getElementById('ttsRateVal').textContent = e.target.value));
+    document.getElementById('ttsPitch').addEventListener('input', (e) => (document.getElementById('ttsPitchVal').textContent = e.target.value));
+    document.getElementById('saveAudioBtn').addEventListener('click', () => {
+      socket?.emit('settings:update', {
+        audio: {
+          welcomeTemplate: document.getElementById('welcomeTpl').value.trim(),
+          ttsRate: Number(document.getElementById('ttsRate').value),
+          ttsPitch: Number(document.getElementById('ttsPitch').value),
+        },
+      });
+    });
+
+    // AI Command & Search
+    async function runAiCommand(prompt) {
+      const res = await fetch('/api/ai/command', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { 'x-control-token': authToken } : {}),
+        },
+        body: JSON.stringify({ prompt }),
+      });
+      const data = await res.json();
+      if (res.status === 401) {
+        showLockScreen(data.error || 'يرجى إعادة تسجيل الدخول');
+        return;
+      }
+      const box = document.getElementById('aiReplyBox');
+      box.textContent = data.reply || data.error || '';
+      box.classList.remove('hidden');
+      if (data.needsApproval && data.actions?.length) {
+        pendingAiActions = data.actions;
+        document.getElementById('aiApprovalText').textContent = `الأمر المطلوب: ${data.actions.map((a) => a.label).join('، ')}`;
+        document.getElementById('aiApprovalBox').classList.remove('hidden');
+        document.querySelector('[data-tab="ai"]').click();
+      }
+    }
+    document.getElementById('aiSearchBtn').addEventListener('click', () => runAiCommand(document.getElementById('aiSearchInput').value));
+    document.querySelectorAll('[data-ai]').forEach((c) => c.addEventListener('click', () => runAiCommand(c.dataset.ai)));
+    document.getElementById('approveOnceBtn').addEventListener('click', () => {
+      socket?.emit('ai:approveActions', pendingAiActions);
+      document.getElementById('aiApprovalBox').classList.add('hidden');
+    });
+    document.getElementById('approveAlwaysBtn').addEventListener('click', () => {
+      socket?.emit('settings:update', { permissions: { aiCommands: 'always' } });
+      socket?.emit('ai:approveActions', pendingAiActions);
+      document.getElementById('aiApprovalBox').classList.add('hidden');
+    });
+    document.getElementById('approveDenyBtn').addEventListener('click', () => {
+      document.getElementById('aiApprovalBox').classList.add('hidden');
+    });
+
+    // Security & Permissions
+    document.getElementById('killSwitchBtn').addEventListener('click', () => socket?.emit('security:killSwitch', !appState.killSwitch));
+    ['permAI', 'permRace', 'permReset'].forEach((id) => {
+      document.getElementById(id).addEventListener('change', () => {
+        socket?.emit('settings:update', {
+          permissions: {
+            aiCommands: document.getElementById('permAI').value,
+            raceRules: document.getElementById('permRace').value,
+            resetAll: document.getElementById('permReset').value,
+          },
+        });
+      });
+    });
+    document.getElementById('toggleLiteBtn').addEventListener('click', (e) => {
+      const on = document.body.classList.toggle('lite-mode');
+      e.target.textContent = `الأداء الخفيف: ${on ? 'مفعّل' : 'متوقف'}`;
+    });
+    document.getElementById('exportReportBtn').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify({ stats: appState.stats, championship: appState.championship, archive: appState.sessionArchive }, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `arab-race-report-${Date.now()}.json`;
+      a.click();
+    });
+
+    checkAuthOnLoad();
+  </script>
+</body>
+</html>
