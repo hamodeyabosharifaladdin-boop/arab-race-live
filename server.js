@@ -963,23 +963,22 @@ app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
   let reply = '';
   if (GEMINI_API_KEY) {
     const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+    const apiBase = ['https:/', 'googleapis.com', 'v1beta', 'models'].join('/');
     for (const modelName of models) {
       try {
-        const apiRes = await fetch(
-          `https://googleapis.com{modelName}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{
-                role: 'user',
-                parts: [{
-                  text: `أنت مساعد داخل لوحة تحكم لعبة سباق سيارات لـ 22 دولة عربية على بث تيك توك. أجب باختصار شديد باللهجة العربية الواضحة (جملة أو جملتين فقط).\nحالة اللعبة: ${state.mode}، الجولة #${state.roundNumber}، السرعة ${state.speedMultiplier}x.\nطلب المستخدم: ${prompt}`,
-                }],
+        const geminiUrl = `${apiBase}/${modelName}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+        const apiRes = await fetch(geminiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              role: 'user',
+              parts: [{
+                text: `أنت مساعد داخل لوحة تحكم لعبة سباق سيارات لـ 22 دولة عربية على بث تيك توك. أجب باختصار شديد باللهجة العربية الواضحة (جملة أو جملتين فقط).\nحالة اللعبة: ${state.mode}، الجولة #${state.roundNumber}، السرعة ${state.speedMultiplier}x.\nطلب المستخدم: ${prompt}`,
               }],
-            }),
-          }
-        );
+            }],
+          }),
+        });
         const data = await apiRes.json();
         reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
         if (reply) break;
