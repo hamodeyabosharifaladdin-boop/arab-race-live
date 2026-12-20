@@ -7,12 +7,28 @@ const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
 
+// tiktok-live-connector 2.x is an ES module, so it is loaded with dynamic import().
+// The "/legacy" entry keeps the old WebcastPushConnection class and flat event objects
+// (nickname, uniqueId, comment, giftName, diamondCount...), and supports the Euler Stream `signApiKey` option.
 let WebcastPushConnection = null;
-try {
-  ({ WebcastPushConnection } = require('tiktok-live-connector'));
-} catch (_) {
-  console.warn('[TikTok] tiktok-live-connector not installed yet — Test Mode still works fully.');
+let connectorLoadPromise = null;
+function loadTikTokConnector() {
+  if (WebcastPushConnection) return Promise.resolve(WebcastPushConnection);
+  if (!connectorLoadPromise) {
+    connectorLoadPromise = import('tiktok-live-connector/legacy')
+      .then((mod) => {
+        WebcastPushConnection = mod.WebcastPushConnection || null;
+        return WebcastPushConnection;
+      })
+      .catch((err) => {
+        connectorLoadPromise = null;
+        console.warn('[TikTok] tiktok-live-connector not available — Test Mode still works fully:', err?.message || err);
+        return null;
+      });
+  }
+  return connectorLoadPromise;
 }
+loadTikTokConnector();
 
 const PORT = Number(process.env.PORT) || 3000;
 const CONTROL_PIN = (process.env.CONTROL_PIN || '').trim();
@@ -236,12 +252,15 @@ const NORMALIZED_COUNTRY_ALIASES = COUNTRIES.map((c) => {
   return { country: c, aliases: Array.from(new Set(aliases)) };
 });
 
+// Links and domains ("example.com", "www.x.net") must not match country codes such as "com"
+const URL_OR_DOMAIN_RE = /(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\b/gi;
+
 function matchCountry(text) {
   if (!text) return null;
-  const clean = normalizeText(text);
+  const raw = String(text).replace(URL_OR_DOMAIN_RE, ' ');
+  const clean = normalizeText(raw);
   if (!clean) return null;
 
-  const raw = String(text);
   for (const c of COUNTRIES) {
     if (c.flag && raw.includes(c.flag)) return c;
   }
@@ -821,9 +840,10 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
   state.tiktok.lastCheckedAt = nowTimeStr();
   lastTikTokAttemptAt = Date.now();
 
+  await loadTikTokConnector();
   if (!WebcastPushConnection) {
     state.tiktok.status = 'error';
-    state.tiktok.lastError = 'حزمة tiktok-live-connector غير مثبتة — استخدم وضع التجربة مؤقتاً';
+    state.tiktok.lastError = 'حزمة tiktok-live-connector غير مثبتة أو لا تعمل — استخدم وضع التجربة مؤقتاً';
     emitState();
     return;
   }
@@ -853,8 +873,9 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
       io.emit('tiktok:viewers', state.tiktok.viewers);
     });
     client.on('error', (err) => {
-      // Without an 'error' listener an EventEmitter error crashes the whole Node process
-      console.warn('[TikTok] connector error:', err?.message || err);
+      // Without an 'error' listener an EventEmitter error crashes the whole Node process.
+      // In 2.x the payload is { info, exception }; in 1.x it was a plain Error.
+      console.warn('[TikTok] connector error:', err?.info || err?.exception?.message || err?.message || err);
     });
     client.on('streamEnd', () => {
       if (tiktokClient !== client) return;
@@ -897,7 +918,9 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
   } catch (err) {
     tiktokClient = null;
     state.tiktok.status = 'error';
-    state.tiktok.lastError = err?.message || 'البث مغلق حالياً أو تعذّر الوصول للحساب';
+    // 2.x errors can be long composite messages (one line per source) — keep the panel readable
+    state.tiktok.lastError = String(err?.message || 'البث مغلق حالياً أو تعذّر الوصول للحساب').slice(0, 300);
+    console.warn('[TikTok] connect failed:', err?.message || err);
     state.tiktok.lastCheckedAt = nowTimeStr();
     pushLog('system', `تعذر الاتصال بـ @${username}: ${state.tiktok.lastError}`);
     emitState();
