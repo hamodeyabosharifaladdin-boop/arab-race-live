@@ -20,8 +20,9 @@
       background: linear-gradient(90deg, #162ae1, #26a9d2);
       border: 1.5px solid var(--gold);
       margin-bottom: 10px;
+      gap: 6px;
     }
-    .header h1 { margin: 0; font-size: 16px; }
+    .header h1 { margin: 0; font-size: 15px; }
     .tab-bar {
       position: fixed;
       bottom: 0;
@@ -111,6 +112,25 @@
       font-size: 12px;
       margin-bottom: 8px;
     }
+    .sync-box {
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 8px;
+      background: rgba(0, 0, 0, 0.3);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+    }
+    .sync-box.ok {
+      background: rgba(72, 168, 40, 0.22);
+      border-color: var(--green);
+      color: #c8f7c5;
+    }
+    .sync-box.warn {
+      background: rgba(245, 195, 66, 0.18);
+      border-color: var(--gold);
+      color: #ffe89e;
+    }
   </style>
 </head>
 <body class="lite-mode">
@@ -125,8 +145,9 @@
 
   <div id="appWrap" class="hidden">
     <div class="header">
-      <h1>🎮 لوحة تحكم سباق الدول</h1>
-      <div class="row">
+      <h1>🎮 سباق الدول</h1>
+      <div class="row" style="gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+        <span class="badge badge-off" id="ipadBadge">آيباد: مغلق</span>
         <span class="badge badge-off" id="liveBadge">مغلق</span>
         <span class="badge" id="pingBadge">--ms</span>
       </div>
@@ -146,14 +167,15 @@
     <!-- TAB 1: HOME (LIVE & TEST) -->
     <section class="tab-panel active" id="tab-home">
       <div class="card">
-        <div class="section-title">📡 ربط تيك توك والفحص</div>
+        <div class="section-title">📡 ربط تيك توك والفحص التلقائي</div>
+        <div id="syncStatusBox" class="sync-box warn">جاري فحص حالة الآيباد والبث تلقائياً...</div>
         <div class="row" style="margin-bottom:8px;">
           <input type="text" id="tiktokUser" placeholder="اسم مستخدم تيك توك (بدون @)" />
           <button class="btn btn-green btn-sm" id="connectBtn">ربط</button>
           <button class="btn btn-danger btn-sm" id="disconnectBtn">فصل</button>
         </div>
         <div class="row" style="justify-content:space-between;">
-          <span class="muted" id="lastCheckText">آخر فحص: --</span>
+          <span class="muted" id="lastCheckText">آخر فحص تلقائي: --</span>
           <button class="btn btn-cyan btn-sm" id="autoCheckBtn">فحص الحالة الآن</button>
         </div>
       </div>
@@ -423,12 +445,71 @@
       badge.className = pinRequired ? 'badge badge-live' : 'badge badge-warn';
     }
 
+    function updateConnectionUI(s) {
+      if (!s) return;
+      const liveBadge = document.getElementById('liveBadge');
+      const ipadBadge = document.getElementById('ipadBadge');
+      const syncBox = document.getElementById('syncStatusBox');
+      const userInput = document.getElementById('tiktokUser');
+
+      if (s.tiktok?.username && (!userInput.value.trim() || document.activeElement !== userInput)) {
+        userInput.value = s.tiktok.username;
+      }
+
+      const ipadOk = Boolean(s.devices?.ipadConnected);
+      if (ipadOk) {
+        ipadBadge.textContent = `آيباد: متصل (${s.devices.ipadCount || 1})`;
+        ipadBadge.className = 'badge badge-live';
+      } else {
+        ipadBadge.textContent = 'آيباد: غير متصل';
+        ipadBadge.className = 'badge badge-off';
+      }
+
+      const st = s.tiktok?.status || 'disconnected';
+      if (st === 'connected') {
+        liveBadge.textContent = `مباشر (${s.tiktok.viewers || 0})`;
+        liveBadge.className = 'badge badge-live';
+      } else if (st === 'connecting') {
+        liveBadge.textContent = 'جاري الربط...';
+        liveBadge.className = 'badge badge-warn';
+      } else {
+        liveBadge.textContent = 'البث مغلق';
+        liveBadge.className = 'badge badge-off';
+      }
+
+      if (st === 'connected' && ipadOk) {
+        syncBox.textContent = `✅ متصل ومتزامن: شاشة الآيباد وبث @${s.tiktok.username} يعملان معاً`;
+        syncBox.className = 'sync-box ok';
+      } else if (st === 'connected' && !ipadOk) {
+        syncBox.textContent = `⚠️ البث متصل (@${s.tiktok.username})، لكن افتح /game على الآيباد`;
+        syncBox.className = 'sync-box warn';
+      } else if (ipadOk) {
+        const errHint = s.tiktok?.lastError ? ` (${s.tiktok.lastError})` : '';
+        syncBox.textContent = `📱 الآيباد متصل — بانتظار فتح البث على @${s.tiktok?.username || ''}${errHint}`;
+        syncBox.className = 'sync-box warn';
+      } else {
+        syncBox.textContent = `🔴 الآيباد مغلق والبث غير متصل (@${s.tiktok?.username || ''}) — الفحص التلقائي نشط`;
+        syncBox.className = 'sync-box';
+      }
+
+      document.getElementById('lastCheckText').textContent = `آخر فحص تلقائي: ${s.tiktok?.lastCheckedAt || '--'}`;
+    }
+
     function connectSocket() {
       if (socket) {
         try { socket.disconnect(); } catch (_) {}
       }
       socket = io({ auth: { token: authToken } });
 
+      socket.on('connect', () => {
+        socket.emit('device:register', 'control');
+      });
+      socket.on('tiktok:status', (tiktok) => {
+        if (appState) {
+          appState.tiktok = tiktok;
+          updateConnectionUI(appState);
+        }
+      });
       socket.on('state:sync', renderState);
       socket.on('log:event', (e) => {
         if (!appState) return;
@@ -527,7 +608,7 @@
     });
 
     // Restore saved TikTok username
-    const savedUser = localStorage.getItem('ar_tiktok_user') || 'mhamad.abo.hmied';
+    const savedUser = localStorage.getItem('ar_tiktok_user') || '';
     if (savedUser) document.getElementById('tiktokUser').value = savedUser;
 
     // Tabs switching
@@ -675,18 +756,7 @@
 
     function renderState(s) {
       appState = s;
-      const liveBadge = document.getElementById('liveBadge');
-      if (s.tiktok.status === 'connected') {
-        liveBadge.textContent = `مباشر (${s.tiktok.viewers || 0})`;
-        liveBadge.className = 'badge badge-live';
-      } else if (s.tiktok.status === 'connecting') {
-        liveBadge.textContent = 'جاري الربط...';
-        liveBadge.className = 'badge badge-warn';
-      } else {
-        liveBadge.textContent = 'البث مغلق';
-        liveBadge.className = 'badge badge-off';
-      }
-      document.getElementById('lastCheckText').textContent = `آخر فحص: ${s.tiktok.lastCheckedAt || '--'}`;
+      updateConnectionUI(s);
       document.getElementById('durationInput').value = s.durationSec;
       document.getElementById('speedRange').value = s.speedMultiplier;
       document.getElementById('speedVal').textContent = `${s.speedMultiplier}x`;
