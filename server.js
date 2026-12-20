@@ -18,7 +18,11 @@ const PORT = Number(process.env.PORT) || 3000;
 const CONTROL_PIN = (process.env.CONTROL_PIN || '').trim();
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const EULER_API_KEY = (process.env.EULER_API_KEY || '').trim();
-const DEFAULT_TIKTOK_USERNAME = (process.env.DEFAULT_TIKTOK_USERNAME || 'mhamad.abo.hmied').replace(/^@/, '').trim();
+const DEFAULT_TIKTOK_USERNAME = (
+  process.env.DEFAULT_TIKTOK_USERNAME ||
+  process.env.TIKTOK_USERNAME ||
+  'mhamad.abo.hmied'
+).replace(/^@/, '').trim();
 const ALLOWED_ORIGIN = (process.env.ALLOWED_ORIGIN || '').trim();
 
 if (!CONTROL_PIN) {
@@ -90,7 +94,6 @@ function clearFailedPin(ip) {
 
 function issueSessionToken() {
   const now = Date.now();
-  // Clean expired tokens
   for (const [tok, exp] of activeTokens.entries()) {
     if (exp <= now) activeTokens.delete(tok);
   }
@@ -145,11 +148,10 @@ function verifyControlAuth(req, res, next) {
 
 // ---------------------------------------------------------------------------
 // Temporary In-Memory Media Relay (A10 -> Server -> iPad 9, capped at 25 MB)
-// Zero extra npm packages required!
 // ---------------------------------------------------------------------------
-const MAX_MEDIA_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per file for relay
-const MAX_MEDIA_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MB total RAM cap
-const mediaRelay = new Map(); // id -> { id, name, type, size, trigger, durationSec, buffer, createdAt }
+const MAX_MEDIA_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_MEDIA_TOTAL_BYTES = 25 * 1024 * 1024;
+const mediaRelay = new Map();
 let mediaRelayBytes = 0;
 
 function evictOldestMediaIfNeeded(neededBytes) {
@@ -166,7 +168,6 @@ function evictOldestMediaIfNeeded(neededBytes) {
 function safeMimeType(raw) {
   const allowedPrefixes = ['image/', 'audio/', 'video/'];
   const clean = String(raw || '').toLowerCase().split(';')[0].trim();
-  // Prevent serving raw SVG inline in same origin as executable HTML if opened directly
   if (clean === 'image/svg+xml') return 'image/svg+xml';
   if (allowedPrefixes.some((p) => clean.startsWith(p))) return clean;
   return 'application/octet-stream';
@@ -216,11 +217,10 @@ const COUNTRIES = [
   { code: 'COM', name: 'جزر القمر', flag: '🇰🇲', color: '#FDD835', aliases: ['جزر القمر', 'القمر', 'comoros', 'com', '🇰🇲'] },
 ];
 
-// Normalize Arabic/Latin text for accurate token matching
 function normalizeText(text) {
   return String(text || '')
     .toLowerCase()
-    .replace(/[\u064B-\u065F\u0670]/g, '') // strip Arabic diacritics
+    .replace(/[\u064B-\u065F\u0670]/g, '')
     .replace(/[أإآ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
@@ -240,21 +240,17 @@ function matchCountry(text) {
   const clean = normalizeText(text);
   if (!clean) return null;
 
-  // Check exact flag emoji first (flags can appear attached without spaces)
   const raw = String(text);
   for (const c of COUNTRIES) {
     if (c.flag && raw.includes(c.flag)) return c;
   }
 
-  // Tokenize so short aliases like "ps" or "com" never match inside "oops" / "welcome"
   const tokens = clean.split(' ');
   const tokenSet = new Set(tokens);
 
-  // 1) Exact full-string or standalone token match
   for (const { country, aliases } of NORMALIZED_COUNTRY_ALIASES) {
     for (const a of aliases) {
       if (a.includes(' ')) {
-        // Multi-word phrase match with space padding
         if (` ${clean} `.includes(` ${a} `)) return country;
       } else if (tokenSet.has(a)) {
         return country;
@@ -265,7 +261,7 @@ function matchCountry(text) {
 }
 
 // ---------------------------------------------------------------------------
-// Memory-bounded Map helper (prevents RAM growth on Railway free tier)
+// Memory-bounded Map helper
 // ---------------------------------------------------------------------------
 const MAX_TRACKED_USERS = 5000;
 function boundedSet(obj, key, value, maxKeys = MAX_TRACKED_USERS) {
@@ -299,7 +295,7 @@ function makeInitialProgress() {
 const initial = makeInitialProgress();
 
 const state = {
-  mode: 'idle', // idle | running | paused | finished
+  mode: 'idle',
   roundNumber: 1,
   durationSec: 30,
   elapsedSec: 0,
@@ -311,7 +307,7 @@ const state = {
   happyHourMultiplier: 2,
   tieBreaker: 'gifts',
   activeCountries: COUNTRIES.map((c) => c.code),
-  theme: 'classic', // classic | hourglass | meadow | castle | ice
+  theme: 'classic',
   carStyle: 'sport',
   labelFormat: 'both',
   showEffects: true,
@@ -376,6 +372,12 @@ const state = {
     autoCheck: true,
     viewers: 0,
   },
+  devices: {
+    ipadCount: 0,
+    controlCount: 0,
+    ipadConnected: false,
+    controlConnected: false,
+  },
   liveLog: [],
   auditLog: [],
   sessionArchive: [],
@@ -426,6 +428,22 @@ function pushAudit(actor, action, status = 'allowed') {
 
 function emitState() {
   io.emit('state:sync', getPublicState());
+}
+
+function updateDevicesCount() {
+  let ipadCount = 0;
+  let controlCount = 0;
+  for (const s of io.sockets.sockets.values()) {
+    if (s.data?.role === 'ipad') ipadCount++;
+    else if (s.data?.role === 'control') controlCount++;
+  }
+  state.devices = {
+    ipadCount,
+    controlCount,
+    ipadConnected: ipadCount > 0,
+    controlConnected: controlCount > 0,
+  };
+  emitState();
 }
 
 function getRelayList() {
@@ -718,6 +736,8 @@ async function connectTikTok(rawUsername) {
     emitState();
     return;
   }
+  if (state.tiktok.status === 'connecting') return;
+
   state.tiktok.username = username;
   state.tiktok.lastCheckedAt = nowTimeStr();
 
@@ -752,12 +772,21 @@ async function connectTikTok(rawUsername) {
     });
     tiktokClient.on('streamEnd', () => {
       state.tiktok.status = 'disconnected';
+      state.tiktok.lastCheckedAt = nowTimeStr();
       pushLog('system', 'انتهى بث تيك توك المباشر');
       emitState();
+    });
+    tiktokClient.on('disconnected', () => {
+      if (state.tiktok.status === 'connected') {
+        state.tiktok.status = 'disconnected';
+        state.tiktok.lastCheckedAt = nowTimeStr();
+        emitState();
+      }
     });
 
     await tiktokClient.connect();
     state.tiktok.status = 'connected';
+    state.tiktok.lastError = '';
     state.tiktok.lastCheckedAt = nowTimeStr();
     pushLog('system', `تم الاتصال ببث @${username} بنجاح`);
     emitState();
@@ -778,17 +807,29 @@ function disconnectTikTok() {
   state.tiktok.status = 'disconnected';
 }
 
-// Honest connection heartbeat (only reflects real client state)
+// فحص أوتوماتيكي كل 10 ثوانٍ للاتصال التلقائي بالبث ومزامنة الآيباد وسامسونج
 autoCheckTimer = setInterval(() => {
-  if (!tiktokClient) return;
-  const realConnected = Boolean(tiktokClient.isConnected);
-  const nextStatus = realConnected ? 'connected' : 'disconnected';
-  if (nextStatus !== state.tiktok.status) {
-    state.tiktok.status = nextStatus;
-    state.tiktok.lastCheckedAt = nowTimeStr();
+  const realConnected = Boolean(tiktokClient && tiktokClient.isConnected);
+  state.tiktok.lastCheckedAt = nowTimeStr();
+
+  if (realConnected) {
+    if (state.tiktok.status !== 'connected') {
+      state.tiktok.status = 'connected';
+      state.tiktok.lastError = '';
+      emitState();
+    } else {
+      io.emit('tiktok:status', state.tiktok);
+    }
+    return;
+  }
+
+  if (state.tiktok.autoCheck && state.tiktok.username && state.tiktok.status !== 'connecting') {
+    connectTikTok(state.tiktok.username);
+  } else {
+    state.tiktok.status = 'disconnected';
     io.emit('tiktok:status', state.tiktok);
   }
-}, 25000);
+}, 10000);
 
 // ---------------------------------------------------------------------------
 // Routes & API
@@ -804,6 +845,7 @@ app.get('/api/health', (_req, res) => {
     uptimeSec: Math.round(process.uptime()),
     mode: state.mode,
     tiktokStatus: state.tiktok.status,
+    devices: state.devices,
     pinEnabled: Boolean(CONTROL_PIN),
     relayFiles: mediaRelay.size,
   });
@@ -843,7 +885,7 @@ app.post('/api/auth/logout', (req, res) => {
 
 app.get('/api/state', (_req, res) => res.json(getPublicState()));
 
-// Media Relay API (raw binary body, no multer dependency needed)
+// Media Relay API
 app.post(
   '/api/media/upload',
   verifyControlAuth,
@@ -862,7 +904,6 @@ app.post(
     const trigger = String(req.headers['x-media-trigger'] || 'manual').slice(0, 20);
     const durationSec = Math.max(1, Math.min(30, Number(req.headers['x-media-duration']) || 5));
 
-    // Replace existing if same id
     if (mediaRelay.has(id)) {
       mediaRelayBytes -= mediaRelay.get(id).size;
       mediaRelay.delete(id);
@@ -921,26 +962,30 @@ app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
 
   let reply = '';
   if (GEMINI_API_KEY) {
-    try {
-      const apiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              role: 'user',
-              parts: [{
-                text: `أنت مساعد داخل لوحة تحكم لعبة سباق سيارات لـ 22 دولة عربية على بث تيك توك. أجب باختصار شديد باللهجة العربية الواضحة (جملة أو جملتين فقط).\nحالة اللعبة: ${state.mode}، الجولة #${state.roundNumber}، السرعة ${state.speedMultiplier}x.\nطلب المستخدم: ${prompt}`,
+    const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+    for (const modelName of models) {
+      try {
+        const apiRes = await fetch(
+          `https://googleapis.com{modelName}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{
+                role: 'user',
+                parts: [{
+                  text: `أنت مساعد داخل لوحة تحكم لعبة سباق سيارات لـ 22 دولة عربية على بث تيك توك. أجب باختصار شديد باللهجة العربية الواضحة (جملة أو جملتين فقط).\nحالة اللعبة: ${state.mode}، الجولة #${state.roundNumber}، السرعة ${state.speedMultiplier}x.\nطلب المستخدم: ${prompt}`,
+                }],
               }],
-            }],
-          }),
-        }
-      );
-      const data = await apiRes.json();
-      reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
-    } catch (_) {
-      reply = '';
+            }),
+          }
+        );
+        const data = await apiRes.json();
+        reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+        if (reply) break;
+      } catch (_) {
+        reply = '';
+      }
     }
   }
 
@@ -983,11 +1028,23 @@ function applyQuickAction(act) {
 }
 
 // ---------------------------------------------------------------------------
-// Socket.IO Events (Read-only for /game, Token-protected for /control actions)
+// Socket.IO Events
 // ---------------------------------------------------------------------------
 io.on('connection', (socket) => {
   const isController = !CONTROL_PIN || isValidToken(socket.handshake.auth?.token);
   socket.emit('state:sync', getPublicState());
+
+  socket.on('device:register', (role) => {
+    socket.data.role = role === 'ipad' ? 'ipad' : 'control';
+    updateDevicesCount();
+    if (socket.data.role === 'ipad' && state.tiktok.status !== 'connected' && state.tiktok.username) {
+      connectTikTok(state.tiktok.username);
+    }
+  });
+
+  socket.on('disconnect', () => {
+    updateDevicesCount();
+  });
 
   socket.on('ping:check', (cb) => {
     if (typeof cb === 'function') cb({ ts: Date.now() });
@@ -1005,15 +1062,21 @@ io.on('connection', (socket) => {
 
   socket.on('tiktok:connect', requireController((username) => connectTikTok(username)));
   socket.on('tiktok:disconnect', requireController(() => {
+    state.tiktok.autoCheck = false;
     disconnectTikTok();
     pushLog('system', 'تم قطع الاتصال ببث تيك توك يدوياً');
     emitState();
   }));
   socket.on('tiktok:check', requireController(() => {
+    state.tiktok.autoCheck = true;
     const realConnected = Boolean(tiktokClient && tiktokClient.isConnected);
-    state.tiktok.status = realConnected ? 'connected' : (tiktokClient ? state.tiktok.status : 'disconnected');
-    state.tiktok.lastCheckedAt = nowTimeStr();
-    io.emit('tiktok:status', state.tiktok);
+    if (!realConnected && state.tiktok.username) {
+      connectTikTok(state.tiktok.username);
+    } else {
+      state.tiktok.status = realConnected ? 'connected' : 'disconnected';
+      state.tiktok.lastCheckedAt = nowTimeStr();
+      io.emit('tiktok:status', state.tiktok);
+    }
     pushLog('system', `فحص الحالة الحالية: ${state.tiktok.status}`);
   }));
 
@@ -1102,7 +1165,6 @@ io.on('connection', (socket) => {
     pushAudit('المالك', `موافقة على تنفيذ: ${safeList.map((a) => a.label).join(', ')}`, 'allowed');
   }));
 
-  // Simulation / Test Mode Events (protected + blocked by killSwitch)
   socket.on('simulate:join', requireController((name) => {
     if (state.killSwitch) return;
     handleIncomingJoin(name || 'أحمد العراقي');
@@ -1146,7 +1208,6 @@ io.on('connection', (socket) => {
     }
   }));
 
-  // Trigger relayed media overlay on iPad 9
   socket.on('media:trigger', requireController((payload = {}) => {
     const id = String(payload?.id || '');
     const relay = mediaRelay.get(id);
@@ -1167,12 +1228,14 @@ io.on('connection', (socket) => {
   }));
 });
 
-// Export helper for automated testing if required
 if (require.main === module) {
   server.listen(PORT, () => {
     console.log(`Arab Race Live server listening on http://localhost:${PORT}`);
     console.log(`- iPad 9 Game Screen:     http://localhost:${PORT}/game`);
     console.log(`- Galaxy A10 Control:     http://localhost:${PORT}/control`);
+    if (state.tiktok.username) {
+      connectTikTok(state.tiktok.username);
+    }
   });
 }
 
