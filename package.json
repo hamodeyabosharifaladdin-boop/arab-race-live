@@ -8,11 +8,11 @@
     "dev": "node --watch server.js"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.0.0"
   },
   "dependencies": {
     "express": "^4.19.2",
     "socket.io": "^4.7.5",
-    "tiktok-live-connector": "^1.2.3"
+    "tiktok-live-connector": "^2.6.0"
   }
 }
