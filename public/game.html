@@ -307,6 +307,7 @@
   </div>
 
   <div class="toast" id="welcomeToast">أهلاً بك!</div>
+  <div class="toast show" id="soundUnlockHint" style="top:auto;bottom:16px;cursor:pointer;pointer-events:auto;">🔊 المس الشاشة مرة واحدة لتفعيل الصوت</div>
   <div class="media-stage hidden" id="mediaStage"></div>
 
   <div class="overlay hidden" id="podiumOverlay">
@@ -493,6 +494,10 @@
         ref.lane.classList.toggle('near-finish', (s.progress[code] || 0) >= 80);
       }
 
+      if (s.mode === 'idle') {
+        for (const ref of Object.values(laneEls)) ref.combo?.classList.add('hidden');
+      }
+
       const podiumEl = document.getElementById('podiumOverlay');
       if (s.mode === 'finished' && s.lastWinner) {
         podiumEl.classList.remove('hidden');
@@ -597,6 +602,11 @@
         if (mime.startsWith('video/')) {
           el.autoplay = true;
           el.playsInline = true;
+          el.play().catch(() => {
+            // Autoplay with sound was blocked: retry muted so the video still shows
+            el.muted = true;
+            el.play().catch(() => {});
+          });
         } else {
           el.alt = String(name || 'media');
         }
@@ -609,6 +619,27 @@
         }, dur * 1000);
       }
     });
+
+    // iPad (Safari) blocks sound and speech until the first touch: unlock them once
+    function unlockSound() {
+      const hint = document.getElementById('soundUnlockHint');
+      if (hint) hint.remove();
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+      } catch (_) {}
+      try {
+        if ('speechSynthesis' in window) {
+          const u = new SpeechSynthesisUtterance(' ');
+          u.volume = 0;
+          speechSynthesis.speak(u);
+        }
+      } catch (_) {}
+      document.removeEventListener('pointerdown', unlockSound);
+      document.removeEventListener('keydown', unlockSound);
+    }
+    document.addEventListener('pointerdown', unlockSound);
+    document.addEventListener('keydown', unlockSound);
 
     async function requestWakeLock() {
       try {
