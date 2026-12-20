@@ -22,7 +22,7 @@ function loadTikTokConnector() {
       })
       .catch((err) => {
         connectorLoadPromise = null;
-        console.warn('[TikTok] tiktok-live-connector not available — Test Mode still works fully:', err?.message || err);
+        console.warn('[TikTok] tiktok-live-connector not available — Live connector unavailable:', err?.message || err);
         return null;
       });
   }
@@ -467,7 +467,6 @@ const state = {
 let tiktokClient = null;
 let raceTimer = null;
 let autoRestartTimer = null;
-let autoBurstTimer = null;
 let autoCheckTimer = null;
 let lastTikTokAttemptAt = 0;
 
@@ -964,7 +963,7 @@ autoCheckTimer = setInterval(() => {
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/game', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'game.html')));
-app.get('/control', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'control.html')));
+app.get('/control', (_req, res) => res.redirect(302, '/game'));
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -1088,11 +1087,12 @@ app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
   if (/سريع|سرعة|مضاعف|حماس/.test(prompt)) actions.push({ type: 'speed:set', value: 2.2, label: 'رفع السرعة إلى 2.2x' });
   if (/بطي|خفف\s*السرعة|هاد[ئء]/.test(prompt)) actions.push({ type: 'speed:set', value: 0.9, label: 'خفض السرعة إلى 0.9x' });
   if (/مؤثر|كتم|صوت/.test(prompt)) actions.push({ type: 'audio:toggleWelcome', label: 'تبديل صوت الترحيب' });
-  if (/تجربة|وهمي/.test(prompt)) actions.push({ type: 'simulate:gift', label: 'محاكاة هدية عشوائية' });
 
   let reply = '';
   if (GEMINI_API_KEY) {
-    const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+    const models = process.env.GEMINI_MODEL
+      ? [process.env.GEMINI_MODEL.trim(), 'gemini-3.5-flash-lite']
+      : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
     const apiBase = 'https://generativelanguage.googleapis.com/v1beta/models';
     for (const modelName of models) {
       try {
@@ -1122,7 +1122,7 @@ app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
   if (!reply) {
     reply = actions.length
       ? `تم فهم الأمر: ${actions.map((a) => a.label).join('، ')}.`
-      : `يمكنك التحكم بالسباق (ابدأ، إيقاف، رفع السرعة، خفض السرعة، تجربة هدية) أو ربط GEMINI_API_KEY على Railway للذكاء الكامل.`;
+      : `يمكنك التحكم بالسباق (ابدأ، إيقاف، رفع السرعة، خفض السرعة) أو ربط GEMINI_API_KEY على Railway للذكاء الكامل.`;
   }
 
   const perm = state.permissions.aiCommands || 'once';
@@ -1161,9 +1161,6 @@ function applyQuickAction(act) {
   } else if (act.type === 'audio:toggleWelcome') {
     state.audio.welcomeEnabled = !state.audio.welcomeEnabled;
     emitState();
-  } else if (act.type === 'simulate:gift') {
-    const g = state.giftRules[Math.floor(Math.random() * state.giftRules.length)];
-    if (g) handleIncomingGift('مشاهد تجريبي', g.name, g.coins);
   }
 }
 
@@ -1303,7 +1300,6 @@ io.on('connection', (socket) => {
     state.killSwitch = Boolean(enabled);
     if (state.killSwitch) {
       stopTimers();
-      if (autoBurstTimer) { clearInterval(autoBurstTimer); autoBurstTimer = null; }
       pushAudit('المالك', 'تفعيل إيقاف الطوارئ (Kill Switch)', 'denied');
     } else {
       pushAudit('المالك', 'إلغاء إيقاف الطوارئ', 'allowed');
@@ -1316,49 +1312,6 @@ io.on('connection', (socket) => {
     const safeList = Array.isArray(actions) ? actions.slice(0, 5) : [];
     for (const act of safeList) applyQuickAction(act);
     pushAudit('المالك', `موافقة على تنفيذ: ${safeList.map((a) => a.label).join(', ')}`, 'allowed');
-  }));
-
-  socket.on('simulate:join', requireController((name) => {
-    if (state.killSwitch) return;
-    handleIncomingJoin(name || 'أحمد العراقي');
-  }));
-  socket.on('simulate:comment', requireController(({ name, text } = {}) => {
-    if (state.killSwitch) return;
-    const pick = COUNTRIES[Math.floor(Math.random() * COUNTRIES.length)];
-    handleIncomingComment(name || 'متفاعل تجريبي', text || pick.name);
-  }));
-  socket.on('simulate:like', requireController(({ name, count } = {}) => {
-    if (state.killSwitch) return;
-    handleIncomingLike(name || 'متفاعل تجريبي', Number(count) || 15);
-  }));
-  socket.on('simulate:gift', requireController(({ name, giftName, coins } = {}) => {
-    if (state.killSwitch) return;
-    const g = state.giftRules[Math.floor(Math.random() * state.giftRules.length)];
-    handleIncomingGift(name || 'داعم تجريبي', giftName || g.name, Number(coins) || g.coins);
-  }));
-  socket.on('simulate:autoburst', requireController((enabled) => {
-    if (autoBurstTimer) {
-      clearInterval(autoBurstTimer);
-      autoBurstTimer = null;
-    }
-    if (enabled && !state.killSwitch) {
-      if (state.mode !== 'running') startRace();
-      autoBurstTimer = setInterval(() => {
-        if (state.mode !== 'running' || state.killSwitch) return;
-        const r = Math.random();
-        if (r < 0.25) handleIncomingJoin(`ضيف_${Math.floor(Math.random() * 999)}`);
-        else if (r < 0.7) {
-          const c = COUNTRIES[Math.floor(Math.random() * COUNTRIES.length)];
-          handleIncomingComment(`متابع_${Math.floor(Math.random() * 99)}`, c.name);
-        } else {
-          const g = state.giftRules[Math.floor(Math.random() * state.giftRules.length)];
-          handleIncomingGift(`داعم_${Math.floor(Math.random() * 99)}`, g.name, g.coins);
-        }
-      }, 650);
-      pushLog('system', 'تشغيل البث الوهمي التلقائي لاختبار الضغط');
-    } else {
-      pushLog('system', 'إيقاف البث الوهمي التلقائي');
-    }
   }));
 
   socket.on('media:trigger', requireController((payload = {}) => {
@@ -1398,7 +1351,7 @@ if (require.main === module) {
   server.listen(PORT, () => {
     console.log(`Arab Race Live server listening on http://localhost:${PORT}`);
     console.log(`- iPad 9 Game Screen:     http://localhost:${PORT}/game`);
-    console.log(`- Galaxy A10 Control:     http://localhost:${PORT}/control`);
+    console.log(`- Control redirects to:   http://localhost:${PORT}/game (Unified iPad mode)`);
     if (state.tiktok.username) {
       connectTikTok(state.tiktok.username, false);
     }
