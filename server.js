@@ -2,6 +2,7 @@
 
 const path = require('path');
 const http = require('http');
+const fs = require('fs');
 const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
@@ -16,7 +17,8 @@ try {
 const PORT = Number(process.env.PORT) || 3000;
 const CONTROL_PIN = (process.env.CONTROL_PIN || '').trim();
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
-const DEFAULT_TIKTOK_USERNAME = (process.env.DEFAULT_TIKTOK_USERNAME || '').replace(/^@/, '').trim();
+const EULER_API_KEY = (process.env.EULER_API_KEY || '').trim();
+const DEFAULT_TIKTOK_USERNAME = (process.env.DEFAULT_TIKTOK_USERNAME || 'mhamad.abo.hmied').replace(/^@/, '').trim();
 const ALLOWED_ORIGIN = (process.env.ALLOWED_ORIGIN || '').trim();
 
 if (!CONTROL_PIN) {
@@ -309,7 +311,7 @@ const state = {
   happyHourMultiplier: 2,
   tieBreaker: 'gifts',
   activeCountries: COUNTRIES.map((c) => c.code),
-  theme: 'day',
+  theme: 'classic', // classic | hourglass | meadow | castle | ice
   carStyle: 'sport',
   labelFormat: 'both',
   showEffects: true,
@@ -438,11 +440,25 @@ function getRelayList() {
   }));
 }
 
+function getCarSprites() {
+  const dir = path.join(__dirname, 'public', 'assets', 'cars');
+  try {
+    return fs.readdirSync(dir)
+      .filter((f) => /\.(png|webp|gif)$/i.test(f))
+      .sort()
+      .map((f) => `/assets/cars/${encodeURIComponent(f)}`);
+  } catch (_) {
+    return [];
+  }
+}
+
 function getPublicState() {
   return {
     ...state,
     hasPin: Boolean(CONTROL_PIN),
     hasGeminiKey: Boolean(GEMINI_API_KEY),
+    hasEulerKey: Boolean(EULER_API_KEY),
+    carSprites: getCarSprites(),
     tiktokConnectorReady: Boolean(WebcastPushConnection),
     countries: COUNTRIES,
     relayMedia: getRelayList(),
@@ -718,7 +734,9 @@ async function connectTikTok(rawUsername) {
   emitState();
 
   try {
-    tiktokClient = new WebcastPushConnection(username, { enableExtendedGiftInfo: true });
+    const tiktokOpts = { enableExtendedGiftInfo: true };
+    if (EULER_API_KEY) tiktokOpts.signApiKey = EULER_API_KEY;
+    tiktokClient = new WebcastPushConnection(username, tiktokOpts);
     tiktokClient.on('member', (d) => handleIncomingJoin(d.nickname || d.uniqueId || 'متابع'));
     tiktokClient.on('chat', (d) => handleIncomingComment(d.nickname || d.uniqueId || 'متابع', d.comment || ''));
     tiktokClient.on('like', (d) => handleIncomingLike(d.nickname || d.uniqueId || 'متابع', d.likeCount || 1));
