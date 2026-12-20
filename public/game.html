@@ -288,7 +288,7 @@
       <div class="meta-pills">
         <span class="badge badge-warn" id="roundBadge">الجولة #1</span>
         <span class="badge" id="timerBadge">00:30</span>
-        <span class="badge badge-live" id="connBadge">متصل</span>
+        <span class="badge badge-off" id="connBadge">جاري الفحص...</span>
         <button class="btn btn-sm btn-cyan" id="fsBtn" title="ملء الشاشة">⛶</button>
       </div>
     </div>
@@ -344,7 +344,29 @@
       return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
     }
 
-    // Audio helper (Web Audio API — zero external MP3 required to work)
+    function updateBroadcastBadge(tiktok) {
+      const badge = document.getElementById('connBadge');
+      if (!badge) return;
+      if (!socket.connected) {
+        badge.textContent = 'مفصول عن الخادم';
+        badge.className = 'badge badge-off';
+        return;
+      }
+      const st = tiktok?.status || 'disconnected';
+      const user = tiktok?.username ? `@${tiktok.username}` : '';
+      if (st === 'connected') {
+        badge.textContent = `متصل بالبث ${user}`.trim();
+        badge.className = 'badge badge-live';
+      } else if (st === 'connecting') {
+        badge.textContent = `جاري ربط البث ${user}...`.trim();
+        badge.className = 'badge badge-warn';
+      } else {
+        badge.textContent = 'غير متصل بالبث';
+        badge.className = 'badge badge-off';
+      }
+    }
+
+    // Audio helper (Web Audio API)
     let audioCtx = null;
     function playBeep(freq = 640, duration = 0.08, type = 'triangle') {
       if (!appState?.audio?.sfxEnabled) return;
@@ -450,6 +472,7 @@
         JSON.stringify(appState.carSprites || []) !== JSON.stringify(s.carSprites || []);
       appState = s;
 
+      updateBroadcastBadge(s.tiktok);
       applyTheme(s.theme);
       document.getElementById('roundBadge').textContent = `الجولة #${s.roundNumber}`;
       document.getElementById('timerBadge').textContent = formatMMSS(s.durationSec - s.elapsedSec);
@@ -489,12 +512,15 @@
     }
 
     socket.on('connect', () => {
-      document.getElementById('connBadge').textContent = 'متصل';
-      document.getElementById('connBadge').className = 'badge badge-live';
+      socket.emit('device:register', 'ipad');
+      updateBroadcastBadge(appState?.tiktok);
     });
     socket.on('disconnect', () => {
-      document.getElementById('connBadge').textContent = 'مفصول';
-      document.getElementById('connBadge').className = 'badge badge-off';
+      updateBroadcastBadge(null);
+    });
+    socket.on('tiktok:status', (tiktok) => {
+      if (appState) appState.tiktok = tiktok;
+      updateBroadcastBadge(tiktok);
     });
     socket.on('state:sync', renderState);
     socket.on('race:tick', ({ elapsedSec, durationSec }) => {
