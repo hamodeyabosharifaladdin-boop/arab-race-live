@@ -61,9 +61,9 @@ function safeEqual(a, b) {
 }
 
 function getClientIp(req) {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
-  return req.socket?.remoteAddress || 'unknown';
+  // 'trust proxy' is set to 1, so Express already derives the real client IP safely.
+  // Reading X-Forwarded-For manually would let an attacker spoof it to bypass the PIN lockout.
+  return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
 function isIpLocked(ip) {
@@ -78,6 +78,7 @@ function isIpLocked(ip) {
 }
 
 function recordFailedPin(ip) {
+  if (pinAttempts.size > 2000) pinAttempts.clear();
   const rec = pinAttempts.get(ip) || { count: 0, lockedUntil: 0 };
   rec.count += 1;
   if (rec.count >= MAX_FAILED_PIN) {
@@ -261,6 +262,59 @@ function matchCountry(text) {
 }
 
 // ---------------------------------------------------------------------------
+// Input validation helpers (settings:update comes from the network)
+// ---------------------------------------------------------------------------
+function clampNum(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function cleanStr(value, maxLen, fallback = '') {
+  if (typeof value !== 'string') return fallback;
+  return value.trim().slice(0, maxLen);
+}
+
+const ALLOWED_THEMES = ['classic', 'hourglass', 'meadow', 'castle', 'ice'];
+const ALLOWED_LABEL_FORMATS = ['both', 'ar', 'code', 'flag'];
+const ALLOWED_PERMISSION_VALUES = ['always', 'once', 'deny'];
+
+function sanitizeAudioPatch(patch) {
+  const out = {};
+  for (const k of ['sfxEnabled', 'welcomeEnabled', 'musicEnabled', 'ttsEnabled', 'ducking']) {
+    if (patch[k] !== undefined) out[k] = Boolean(patch[k]);
+  }
+  if (patch.volume !== undefined) out.volume = clampNum(patch.volume, 0, 1, 0.85);
+  if (patch.ttsRate !== undefined) out.ttsRate = clampNum(patch.ttsRate, 0.5, 2, 1.05);
+  if (patch.ttsPitch !== undefined) out.ttsPitch = clampNum(patch.ttsPitch, 0, 2, 1);
+  if (patch.ttsMaxSec !== undefined) out.ttsMaxSec = clampNum(patch.ttsMaxSec, 1, 15, 6);
+  if (typeof patch.welcomeTemplate === 'string') out.welcomeTemplate = cleanStr(patch.welcomeTemplate, 120) || 'أهلاً بك يا {name}!';
+  if (typeof patch.aiStyle === 'string') out.aiStyle = cleanStr(patch.aiStyle, 20, 'hype');
+  return out;
+}
+
+function sanitizeGiftRules(list) {
+  return list.slice(0, 40).map((g, i) => ({
+    id: cleanStr(g?.id, 40, `g_${i}`) || `g_${i}`,
+    name: cleanStr(g?.name, 50, 'هدية') || 'هدية',
+    coins: clampNum(g?.coins, 1, 100000, 1),
+    boost: clampNum(g?.boost, 1, 500, 5),
+    tag: cleanStr(g?.tag, 20),
+    icon: cleanStr(g?.icon, 8, '🎁') || '🎁',
+  }));
+}
+
+function sanitizeKeywordRules(list) {
+  return list.slice(0, 40)
+    .map((k) => ({
+      word: cleanStr(k?.word, 60),
+      reply: cleanStr(k?.reply, 200),
+      active: k?.active !== false,
+    }))
+    .filter((k) => k.word && k.reply);
+}
+
+// ---------------------------------------------------------------------------
 // Memory-bounded Map helper
 // ---------------------------------------------------------------------------
 const MAX_TRACKED_USERS = 5000;
@@ -336,10 +390,11 @@ const state = {
   points: initial.points,
   topSupporters: initial.topSupporters,
   championship: {},
-  supporters: {},
-  userTeams: {},
-  userLastCommentAt: {},
-  combos: {},
+  // Null-prototype objects: nicknames like "constructor" or "__proto__" must not hit Object.prototype
+  supporters: Object.create(null),
+  userTeams: Object.create(null),
+  userLastCommentAt: Object.create(null),
+  combos: Object.create(null),
   lastWinner: null,
   podium: [],
   hotTicker: 'بانتظار بداية السباق... اكتب اسم دولتك في التعليقات!',
@@ -395,6 +450,7 @@ let raceTimer = null;
 let autoRestartTimer = null;
 let autoBurstTimer = null;
 let autoCheckTimer = null;
+let lastTikTokAttemptAt = 0;
 
 function nowTimeStr() {
   return new Date().toLocaleTimeString('ar-IQ', { hour12: false });
@@ -468,21 +524,27 @@ function getRelayList() {
   }));
 }
 
+let carSpritesCache = null;
 function getCarSprites() {
+  if (carSpritesCache) return carSpritesCache;
   const dir = path.join(__dirname, 'public', 'assets', 'cars');
   try {
-    return fs.readdirSync(dir)
+    carSpritesCache = fs.readdirSync(dir)
       .filter((f) => /\.(png|webp|gif)$/i.test(f))
       .sort()
       .map((f) => `/assets/cars/${encodeURIComponent(f)}`);
+    return carSpritesCache;
   } catch (_) {
     return [];
   }
 }
 
 function getPublicState() {
+  // The per-user dictionaries can hold thousands of entries and no screen uses them,
+  // so they are not sent on every state:sync (keeps the iPad / Galaxy A10 fast).
+  const { supporters, userTeams, userLastCommentAt, combos, ...publicState } = state;
   return {
-    ...state,
+    ...publicState,
     hasPin: Boolean(CONTROL_PIN),
     hasGeminiKey: Boolean(GEMINI_API_KEY),
     hasEulerKey: Boolean(EULER_API_KEY),
@@ -523,7 +585,7 @@ function advanceCountry(code, baseAmount, actorName = 'متفاعل', source = '
     existing.team = code;
     boundedSet(state.supporters, actorName, existing);
     const prevTop = state.topSupporters[code];
-    if (!prevTop || existing.totalCoins >= prevTop.coins) {
+    if (!prevTop || prevTop.name === actorName || existing.totalCoins > prevTop.coins) {
       state.topSupporters[code] = { name: actorName, coins: existing.totalCoins };
     }
   }
@@ -652,7 +714,7 @@ function resetRace(nextRound = false) {
   state.boosts = fresh.boosts;
   state.points = fresh.points;
   state.topSupporters = fresh.topSupporters;
-  state.combos = {};
+  state.combos = Object.create(null);
   state.elapsedSec = 0;
   state.mode = 'idle';
   state.podium = [];
@@ -757,6 +819,7 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
 
   state.tiktok.username = username;
   state.tiktok.lastCheckedAt = nowTimeStr();
+  lastTikTokAttemptAt = Date.now();
 
   if (!WebcastPushConnection) {
     state.tiktok.status = 'error';
@@ -789,6 +852,10 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
       state.tiktok.viewers = d.viewerCount || 0;
       io.emit('tiktok:viewers', state.tiktok.viewers);
     });
+    client.on('error', (err) => {
+      // Without an 'error' listener an EventEmitter error crashes the whole Node process
+      console.warn('[TikTok] connector error:', err?.message || err);
+    });
     client.on('streamEnd', () => {
       if (tiktokClient !== client) return;
       tiktokClient = null;
@@ -808,7 +875,19 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
       }
     });
 
-    await client.connect();
+    // If connect() hangs forever, status would stay 'connecting' and block every retry
+    let timeoutId;
+    const timeout = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('انتهت مهلة الاتصال بتيك توك (25 ثانية)')), 25000);
+    });
+    try {
+      await Promise.race([client.connect(), timeout]);
+    } catch (e) {
+      try { client.disconnect(); } catch (_) {}
+      throw e;
+    } finally {
+      clearTimeout(timeoutId);
+    }
     if (tiktokClient !== client) return;
     state.tiktok.status = 'connected';
     state.tiktok.lastError = '';
@@ -849,7 +928,7 @@ autoCheckTimer = setInterval(() => {
     return;
   }
 
-  if (state.tiktok.autoCheck && state.tiktok.username && state.tiktok.status !== 'connecting') {
+  if (state.tiktok.autoCheck && state.tiktok.username && state.tiktok.status !== 'connecting' && Date.now() - lastTikTokAttemptAt >= 30000) {
     connectTikTok(state.tiktok.username, false);
   } else {
     io.emit('tiktok:status', state.tiktok);
@@ -924,7 +1003,10 @@ app.post(
       return res.status(413).json({ ok: false, error: 'حجم الملف يتجاوز حد المزامنة الفورية (10 MB)' });
     }
     const id = String(req.headers['x-media-id'] || `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).replace(/[^a-zA-Z0-9_-]/g, '');
-    const name = decodeURIComponent(String(req.headers['x-media-name'] || 'media')).slice(0, 80);
+    let name = 'media';
+    try {
+      name = decodeURIComponent(String(req.headers['x-media-name'] || 'media')).slice(0, 80);
+    } catch (_) { /* malformed percent-encoding: keep the default name */ }
     const type = safeMimeType(req.headers['x-media-type'] || req.headers['content-type']);
     const trigger = String(req.headers['x-media-trigger'] || 'manual').slice(0, 20);
     const durationSec = Math.max(1, Math.min(30, Number(req.headers['x-media-duration']) || 5));
@@ -968,7 +1050,7 @@ app.delete('/api/media/:id', verifyControlAuth, (req, res) => {
 
 // AI Helper / Search endpoint
 app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
-  const prompt = String(req.body?.prompt || '').trim();
+  const prompt = String(req.body?.prompt || '').trim().slice(0, 500);
   if (!prompt) return res.status(400).json({ ok: false, error: 'اكتب أمراً أو سؤالاً أولاً' });
 
   if (state.killSwitch) {
@@ -988,13 +1070,14 @@ app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
   let reply = '';
   if (GEMINI_API_KEY) {
     const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
-    const apiBase = ['https:/', 'googleapis.com', 'v1beta', 'models'].join('/');
+    const apiBase = 'https://generativelanguage.googleapis.com/v1beta/models';
     for (const modelName of models) {
       try {
-        const geminiUrl = `${apiBase}/${modelName}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+        const geminiUrl = `${apiBase}/${modelName}:generateContent`;
         const apiRes = await fetch(geminiUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+          signal: AbortSignal.timeout(10000),
           body: JSON.stringify({
             contents: [{
               role: 'user',
@@ -1036,18 +1119,28 @@ app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
 });
 
 function applyQuickAction(act) {
+  if (!act || typeof act !== 'object') return;
   if (act.type === 'race:start') startRace();
   else if (act.type === 'race:pause') pauseRace();
-  else if (act.type === 'race:reset') resetRace(false);
-  else if (act.type === 'speed:set') {
-    state.speedMultiplier = Number(act.value) || 1.5;
+  else if (act.type === 'race:reset') {
+    if (state.permissions.resetAll === 'deny') {
+      pushAudit('AI', 'تصفير السباق (مرفوض حسب الصلاحيات)', 'denied');
+      return;
+    }
+    resetRace(false);
+  } else if (act.type === 'speed:set') {
+    if (state.permissions.raceRules === 'deny') {
+      pushAudit('AI', 'تغيير السرعة (مرفوض حسب الصلاحيات)', 'denied');
+      return;
+    }
+    state.speedMultiplier = clampNum(act.value, 0.4, 5, 1.5);
     emitState();
   } else if (act.type === 'audio:toggleWelcome') {
     state.audio.welcomeEnabled = !state.audio.welcomeEnabled;
     emitState();
   } else if (act.type === 'simulate:gift') {
     const g = state.giftRules[Math.floor(Math.random() * state.giftRules.length)];
-    handleIncomingGift('مشاهد تجريبي', g.name, g.coins);
+    if (g) handleIncomingGift('مشاهد تجريبي', g.name, g.coins);
   }
 }
 
@@ -1123,10 +1216,12 @@ io.on('connection', (socket) => {
   }));
   socket.on('race:forceWin', requireController((code) => {
     if (state.killSwitch) return;
+    if (typeof code !== 'string' || !state.activeCountries.includes(code)) return;
     finishRace(code);
   }));
 
-  socket.on('settings:update', requireController((patch = {}) => {
+  socket.on('settings:update', requireController((rawPatch) => {
+    const patch = rawPatch && typeof rawPatch === 'object' ? rawPatch : {};
     const touchesRaceRules =
       patch.durationSec !== undefined ||
       patch.speedMultiplier !== undefined ||
@@ -1142,33 +1237,42 @@ io.on('connection', (socket) => {
       return;
     }
 
-    if (patch.durationSec) state.durationSec = Math.max(10, Math.min(300, Number(patch.durationSec)));
-    if (patch.speedMultiplier) state.speedMultiplier = Math.max(0.4, Math.min(5, Number(patch.speedMultiplier)));
+    if (patch.durationSec !== undefined) state.durationSec = clampNum(patch.durationSec, 10, 300, state.durationSec);
+    if (patch.speedMultiplier !== undefined) state.speedMultiplier = clampNum(patch.speedMultiplier, 0.4, 5, state.speedMultiplier);
     if (patch.autoRestartEnabled !== undefined) state.autoRestartEnabled = Boolean(patch.autoRestartEnabled);
-    if (patch.autoRestartSec) state.autoRestartSec = Math.max(3, Math.min(60, Number(patch.autoRestartSec)));
+    if (patch.autoRestartSec !== undefined) state.autoRestartSec = clampNum(patch.autoRestartSec, 3, 60, state.autoRestartSec);
     if (patch.happyHourActive !== undefined) state.happyHourActive = Boolean(patch.happyHourActive);
-    if (patch.theme) state.theme = patch.theme;
-    if (patch.carStyle) state.carStyle = patch.carStyle;
-    if (patch.labelFormat) state.labelFormat = patch.labelFormat;
+    if (ALLOWED_THEMES.includes(patch.theme)) state.theme = patch.theme;
+    if (typeof patch.carStyle === 'string') state.carStyle = cleanStr(patch.carStyle, 20, state.carStyle);
+    if (ALLOWED_LABEL_FORMATS.includes(patch.labelFormat)) state.labelFormat = patch.labelFormat;
     if (patch.showEffects !== undefined) state.showEffects = Boolean(patch.showEffects);
     if (patch.cleanFullscreen !== undefined) state.cleanFullscreen = Boolean(patch.cleanFullscreen);
-    if (patch.tieBreaker) state.tieBreaker = patch.tieBreaker;
-    if (Array.isArray(patch.activeCountries) && patch.activeCountries.length > 0) {
-      state.activeCountries = patch.activeCountries.filter((code) => COUNTRIES.some((c) => c.code === code));
+    if (typeof patch.tieBreaker === 'string') state.tieBreaker = cleanStr(patch.tieBreaker, 20, state.tieBreaker);
+    if (Array.isArray(patch.activeCountries)) {
+      const valid = patch.activeCountries.filter((code) => COUNTRIES.some((c) => c.code === code));
+      if (valid.length > 0) state.activeCountries = Array.from(new Set(valid));
     }
     if (patch.audio && typeof patch.audio === 'object') {
-      state.audio = { ...state.audio, ...patch.audio };
+      state.audio = { ...state.audio, ...sanitizeAudioPatch(patch.audio) };
     }
     if (patch.goal && typeof patch.goal === 'object') {
-      state.goal = { ...state.goal, ...patch.goal };
+      const g = patch.goal;
+      if (typeof g.title === 'string') state.goal.title = cleanStr(g.title, 80, state.goal.title);
+      if (g.target !== undefined) state.goal.target = Math.round(clampNum(g.target, 1, 1000000, state.goal.target));
+      if (g.current !== undefined) state.goal.current = Math.round(clampNum(g.current, 0, state.goal.target, state.goal.current));
+      state.goal.current = Math.min(state.goal.current, state.goal.target);
     }
-    if (patch.cooldownSec !== undefined) state.cooldownSec = Math.max(0, Math.min(10, Number(patch.cooldownSec)));
+    if (patch.cooldownSec !== undefined) state.cooldownSec = clampNum(patch.cooldownSec, 0, 10, state.cooldownSec);
     if (patch.permissions && typeof patch.permissions === 'object') {
-      state.permissions = { ...state.permissions, ...patch.permissions };
+      const nextPerms = { ...state.permissions };
+      for (const key of ['audio', 'raceRules', 'resetAll', 'aiCommands']) {
+        if (ALLOWED_PERMISSION_VALUES.includes(patch.permissions[key])) nextPerms[key] = patch.permissions[key];
+      }
+      state.permissions = nextPerms;
       pushAudit('المالك', 'تحديث صلاحيات التحكم والأمان', 'allowed');
     }
-    if (Array.isArray(patch.giftRules)) state.giftRules = patch.giftRules;
-    if (Array.isArray(patch.keywordRules)) state.keywordRules = patch.keywordRules;
+    if (Array.isArray(patch.giftRules)) state.giftRules = sanitizeGiftRules(patch.giftRules);
+    if (Array.isArray(patch.keywordRules)) state.keywordRules = sanitizeKeywordRules(patch.keywordRules);
     emitState();
   }));
 
@@ -1252,6 +1356,19 @@ io.on('connection', (socket) => {
       pushLog('system', `معاينة وسيط (غير مرفوع للخادم بعد): ${payload?.name || 'ملف مخصص'}`);
     }
   }));
+});
+
+// Return JSON (not an HTML page) for body-parser errors such as an upload that is too large
+app.use((err, _req, res, _next) => {
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ ok: false, error: 'حجم الملف يتجاوز الحد المسموح' });
+  }
+  console.error('[Server] unexpected error:', err?.message || err);
+  return res.status(err?.status || 500).json({ ok: false, error: 'خطأ داخلي في الخادم' });
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.warn('[Process] unhandled rejection:', reason?.message || reason);
 });
 
 if (require.main === module) {
