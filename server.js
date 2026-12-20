@@ -38,8 +38,8 @@ const io = new Server(server, {
   cors: {
     origin: ALLOWED_ORIGIN ? ALLOWED_ORIGIN.split(',').map((s) => s.trim()) : false,
   },
-  pingInterval: 10000,
-  pingTimeout: 8000,
+  pingInterval: 15000,
+  pingTimeout: 25000,
 });
 
 // ---------------------------------------------------------------------------
@@ -400,6 +400,16 @@ function nowTimeStr() {
   return new Date().toLocaleTimeString('ar-IQ', { hour12: false });
 }
 
+function isTikTokClientAlive() {
+  if (!tiktokClient) return false;
+  if (typeof tiktokClient.isConnected === 'boolean') return tiktokClient.isConnected;
+  if (typeof tiktokClient.getState === 'function') {
+    const st = tiktokClient.getState();
+    if (st && typeof st.isConnected === 'boolean') return st.isConnected;
+  }
+  return state.tiktok.status === 'connected';
+}
+
 function pushLog(type, text, meta = {}) {
   const entry = {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -728,7 +738,7 @@ function handleIncomingGift(name, giftName, coins = 1) {
   advanceCountry(team, boostPower, safeName, 'gift', safeCoins);
 }
 
-async function connectTikTok(rawUsername) {
+async function connectTikTok(rawUsername, forceReconnect = false) {
   const username = String(rawUsername || state.tiktok.username || '').replace(/^@/, '').trim();
   if (!username) {
     state.tiktok.status = 'error';
@@ -736,7 +746,14 @@ async function connectTikTok(rawUsername) {
     emitState();
     return;
   }
+
   if (state.tiktok.status === 'connecting') return;
+  if (!forceReconnect && isTikTokClientAlive() && state.tiktok.username === username) {
+    state.tiktok.status = 'connected';
+    state.tiktok.lastCheckedAt = nowTimeStr();
+    io.emit('tiktok:status', state.tiktok);
+    return;
+  }
 
   state.tiktok.username = username;
   state.tiktok.lastCheckedAt = nowTimeStr();
@@ -756,41 +773,50 @@ async function connectTikTok(rawUsername) {
   try {
     const tiktokOpts = { enableExtendedGiftInfo: true };
     if (EULER_API_KEY) tiktokOpts.signApiKey = EULER_API_KEY;
-    tiktokClient = new WebcastPushConnection(username, tiktokOpts);
-    tiktokClient.on('member', (d) => handleIncomingJoin(d.nickname || d.uniqueId || 'متابع'));
-    tiktokClient.on('chat', (d) => handleIncomingComment(d.nickname || d.uniqueId || 'متابع', d.comment || ''));
-    tiktokClient.on('like', (d) => handleIncomingLike(d.nickname || d.uniqueId || 'متابع', d.likeCount || 1));
-    tiktokClient.on('gift', (d) => {
+    const client = new WebcastPushConnection(username, tiktokOpts);
+    tiktokClient = client;
+
+    client.on('member', (d) => handleIncomingJoin(d.nickname || d.uniqueId || 'متابع'));
+    client.on('chat', (d) => handleIncomingComment(d.nickname || d.uniqueId || 'متابع', d.comment || ''));
+    client.on('like', (d) => handleIncomingLike(d.nickname || d.uniqueId || 'متابع', d.likeCount || 1));
+    client.on('gift', (d) => {
       if (d.giftType === 1 && !d.repeatEnd) return;
       const count = d.repeatCount || 1;
       const coins = (d.diamondCount || 1) * count;
       handleIncomingGift(d.nickname || d.uniqueId || 'داعم', d.giftName || 'هدية', coins);
     });
-    tiktokClient.on('roomUser', (d) => {
+    client.on('roomUser', (d) => {
       state.tiktok.viewers = d.viewerCount || 0;
       io.emit('tiktok:viewers', state.tiktok.viewers);
     });
-    tiktokClient.on('streamEnd', () => {
+    client.on('streamEnd', () => {
+      if (tiktokClient !== client) return;
+      tiktokClient = null;
       state.tiktok.status = 'disconnected';
       state.tiktok.lastCheckedAt = nowTimeStr();
       pushLog('system', 'انتهى بث تيك توك المباشر');
       emitState();
     });
-    tiktokClient.on('disconnected', () => {
+    client.on('disconnected', () => {
+      if (tiktokClient !== client) return;
+      tiktokClient = null;
       if (state.tiktok.status === 'connected') {
         state.tiktok.status = 'disconnected';
         state.tiktok.lastCheckedAt = nowTimeStr();
+        pushLog('system', 'انقطع الاتصال ببث تيك توك — جاري إعادة المحاولة تلقائياً');
         emitState();
       }
     });
 
-    await tiktokClient.connect();
+    await client.connect();
+    if (tiktokClient !== client) return;
     state.tiktok.status = 'connected';
     state.tiktok.lastError = '';
     state.tiktok.lastCheckedAt = nowTimeStr();
     pushLog('system', `تم الاتصال ببث @${username} بنجاح`);
     emitState();
   } catch (err) {
+    tiktokClient = null;
     state.tiktok.status = 'error';
     state.tiktok.lastError = err?.message || 'البث مغلق حالياً أو تعذّر الوصول للحساب';
     state.tiktok.lastCheckedAt = nowTimeStr();
@@ -800,19 +826,19 @@ async function connectTikTok(rawUsername) {
 }
 
 function disconnectTikTok() {
-  if (tiktokClient) {
-    try { tiktokClient.disconnect(); } catch (_) {}
-    tiktokClient = null;
+  const oldClient = tiktokClient;
+  tiktokClient = null;
+  if (oldClient) {
+    try { oldClient.disconnect(); } catch (_) {}
   }
   state.tiktok.status = 'disconnected';
 }
 
-// فحص أوتوماتيكي كل 10 ثوانٍ للاتصال التلقائي بالبث ومزامنة الآيباد وسامسونج
+// فحص أوتوماتيكي كل 12 ثانية بدون قطع الاتصال النشط
 autoCheckTimer = setInterval(() => {
-  const realConnected = Boolean(tiktokClient && tiktokClient.isConnected);
   state.tiktok.lastCheckedAt = nowTimeStr();
 
-  if (realConnected) {
+  if (isTikTokClientAlive()) {
     if (state.tiktok.status !== 'connected') {
       state.tiktok.status = 'connected';
       state.tiktok.lastError = '';
@@ -824,12 +850,11 @@ autoCheckTimer = setInterval(() => {
   }
 
   if (state.tiktok.autoCheck && state.tiktok.username && state.tiktok.status !== 'connecting') {
-    connectTikTok(state.tiktok.username);
+    connectTikTok(state.tiktok.username, false);
   } else {
-    state.tiktok.status = 'disconnected';
     io.emit('tiktok:status', state.tiktok);
   }
-}, 10000);
+}, 12000);
 
 // ---------------------------------------------------------------------------
 // Routes & API
@@ -1036,8 +1061,8 @@ io.on('connection', (socket) => {
   socket.on('device:register', (role) => {
     socket.data.role = role === 'ipad' ? 'ipad' : 'control';
     updateDevicesCount();
-    if (socket.data.role === 'ipad' && state.tiktok.status !== 'connected' && state.tiktok.username) {
-      connectTikTok(state.tiktok.username);
+    if (socket.data.role === 'ipad' && !isTikTokClientAlive() && state.tiktok.username) {
+      connectTikTok(state.tiktok.username, false);
     }
   });
 
@@ -1059,7 +1084,10 @@ io.on('connection', (socket) => {
     };
   }
 
-  socket.on('tiktok:connect', requireController((username) => connectTikTok(username)));
+  socket.on('tiktok:connect', requireController((username) => {
+    state.tiktok.autoCheck = true;
+    connectTikTok(username, true);
+  }));
   socket.on('tiktok:disconnect', requireController(() => {
     state.tiktok.autoCheck = false;
     disconnectTikTok();
@@ -1068,11 +1096,10 @@ io.on('connection', (socket) => {
   }));
   socket.on('tiktok:check', requireController(() => {
     state.tiktok.autoCheck = true;
-    const realConnected = Boolean(tiktokClient && tiktokClient.isConnected);
-    if (!realConnected && state.tiktok.username) {
-      connectTikTok(state.tiktok.username);
+    if (!isTikTokClientAlive() && state.tiktok.username) {
+      connectTikTok(state.tiktok.username, true);
     } else {
-      state.tiktok.status = realConnected ? 'connected' : 'disconnected';
+      state.tiktok.status = 'connected';
       state.tiktok.lastCheckedAt = nowTimeStr();
       io.emit('tiktok:status', state.tiktok);
     }
@@ -1233,7 +1260,7 @@ if (require.main === module) {
     console.log(`- iPad 9 Game Screen:     http://localhost:${PORT}/game`);
     console.log(`- Galaxy A10 Control:     http://localhost:${PORT}/control`);
     if (state.tiktok.username) {
-      connectTikTok(state.tiktok.username);
+      connectTikTok(state.tiktok.username, false);
     }
   });
 }
