@@ -525,20 +525,77 @@
       position: absolute;
       top: 8px;
       left: 8px;
-      z-index: 5;
+      right: 8px;
+      z-index: 6;
       display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
       gap: 6px;
+      pointer-events: none;
+    }
+    .view3d-cam-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
       pointer-events: auto;
     }
     .view3d-chip {
-      background: rgba(8, 17, 50, 0.82);
-      border: 1px solid rgba(245, 195, 66, 0.65);
-      color: #ffe89e;
+      background: linear-gradient(180deg, rgba(27, 59, 111, 0.92), rgba(14, 29, 64, 0.94));
+      border: 1.5px solid rgba(244, 201, 93, 0.7);
+      color: #fff8df;
       font-size: 11px;
       font-weight: 800;
-      padding: 4px 8px;
-      border-radius: 8px;
+      padding: 5px 10px;
+      border-radius: 10px;
       cursor: pointer;
+      white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.2);
+      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    .view3d-chip:active { transform: scale(0.95); }
+    .view3d-chip.active {
+      background: linear-gradient(180deg, #f5c342, #d4a017);
+      color: #0b1638;
+      border-color: #fff3c4;
+      box-shadow: 0 0 12px rgba(245, 195, 66, 0.55);
+    }
+    .view3d-chip.track-active {
+      background: linear-gradient(180deg, #26c6da, #0097a7);
+      color: #041c24;
+      border-color: #b2ebf2;
+      box-shadow: 0 0 12px rgba(34, 211, 238, 0.6);
+    }
+    .view3d-track-pill {
+      pointer-events: auto;
+      background: rgba(6, 32, 48, 0.9);
+      border: 1.5px solid #22d3ee;
+      color: #e0f7fa;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 5px 10px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      box-shadow: 0 0 10px rgba(34, 211, 238, 0.4);
+    }
+    .view3d-hint {
+      pointer-events: none;
+      position: absolute;
+      bottom: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 5;
+      background: rgba(8, 17, 50, 0.72);
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      color: #cffafe;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
     }
 
     /* === @لوحةpro Broadcast UI Layer === */
@@ -816,8 +873,15 @@
 
     <div id="threeStage" class="hidden">
       <div class="view3d-hud">
-        <button class="view3d-chip" id="camToggleBtn">🎥 زاوية الكاميرا</button>
+        <div class="view3d-cam-bar" id="camAngleBar">
+          <button class="view3d-chip active" data-cam="0">🎥 زاوية البث</button>
+          <button class="view3d-chip" data-cam="1">👑 تتبع المتصدر</button>
+          <button class="view3d-chip" data-cam="2">🛰️ من الأعلى</button>
+          <button class="view3d-chip" data-cam="3">🎯 تتبع سيارة</button>
+        </div>
+        <button class="view3d-track-pill hidden" id="trackedCarPill" title="إلغاء تتبع السيارة">🎯 — <span>✕</span></button>
       </div>
+      <div class="view3d-hint" id="threeTapHint">اضغط على أي سيارة داخل الحلبة لتتبعها</div>
     </div>
 
     <div class="ticker" id="hotTicker">بانتظار بداية السباق... اكتب اسم دولتك في التعليقات!</div>
@@ -1607,6 +1671,7 @@
         const wasHidden = podiumEl.classList.contains('hidden');
         podiumEl.classList.remove('hidden');
         document.getElementById('winnerBanner').textContent = `${s.lastWinner.flag} ${s.lastWinner.name}`;
+      if (typeof spawn3DConfetti === 'function' && appState?.winner) spawn3DConfetti(appState.winner);
         if (s.lastWinner.topSupporter?.name) {
           mvpEl.textContent = `⭐ أقوى داعم: ${s.lastWinner.topSupporter.name}`;
           mvpEl.classList.remove('hidden');
@@ -3151,6 +3216,7 @@
         const car = createKenneyStyleCar(c.color);
         car.scale.setScalar(0.6);
         car.position.set(-TRACK_LEN / 2, 0, z);
+        car.userData.countryCode = c.code;
         layerCars.add(car);
         threeCars[c.code] = { mesh: car, targetX: -TRACK_LEN / 2, baseZ: z };
         if (typeof attachKenneyGlbCar === 'function') attachKenneyGlbCar(car, idx);
@@ -3158,12 +3224,47 @@
 
       // Live golden leader halo ring in layerFX tracking whoever is in #1 place
       const leaderRing = new THREE.Mesh(
-        new THREE.RingGeometry(0.68, 0.92, 16),
-        new THREE.MeshBasicMaterial({ color: '#f5c342', side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+        new THREE.RingGeometry(0.68, 0.92, 24),
+        new THREE.MeshBasicMaterial({ color: '#f5c342', side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
       );
       leaderRing.rotation.x = -Math.PI / 2;
       leaderRing.position.set(-TRACK_LEN / 2, 0.05, 0);
       layerFX.add(leaderRing);
+
+      // Cyan glowing selection ring for tap-to-track any car
+      const selectionRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.76, 1.06, 24),
+        new THREE.MeshBasicMaterial({ color: '#22d3ee', side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
+      );
+      selectionRing.rotation.x = -Math.PI / 2;
+      selectionRing.position.set(-TRACK_LEN / 2, 0.065, 0);
+      selectionRing.visible = false;
+      layerFX.add(selectionRing);
+
+      // Interactive Raycaster for tap/click car tracking on iPad Safari & desktop
+      const raycaster = new THREE.Raycaster();
+      const pointerNdc = new THREE.Vector2();
+      const pickCanvas = threeRenderer.domElement;
+      pickCanvas.addEventListener('pointerdown', (ev) => {
+        if (!is3DMode || !threeCamera || !layerCars) return;
+        const rect = pickCanvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNdc, threeCamera);
+        const hits = raycaster.intersectObjects(layerCars.children, true);
+        if (hits && hits.length > 0) {
+          let obj = hits[0].object;
+          while (obj && !obj.userData?.countryCode) obj = obj.parent;
+          if (obj && obj.userData?.countryCode) {
+            selectTrackedCar3D(obj.userData.countryCode);
+          }
+        }
+      });
+
+      // Reset transient 3D VFX list on rebuild
+      window._threeFxItems = [];
+      window._threeLayerFX = layerFX;
 
       // Strict camera bounds so camera NEVER leaves the arena or reveals blank/black edges
       const CAM_BOUNDS = {
@@ -3228,10 +3329,39 @@
         let leadZ = 0;
 
         for (const [code, obj] of Object.entries(threeCars)) {
+          const isFrozen = now < (obj.mesh.userData.freezeUntil || 0);
           const pct = Math.max(0, Math.min(100, Number(appState?.progress?.[code] || 0)));
-          obj.targetX = -TRACK_LEN / 2 + (pct / 100) * TRACK_LEN;
-          obj.mesh.position.x += (obj.targetX - obj.mesh.position.x) * 0.14;
-          obj.mesh.position.y = Math.sin(now * 0.012 + obj.baseZ) * 0.025;
+          if (!isFrozen) {
+            obj.targetX = -TRACK_LEN / 2 + (pct / 100) * TRACK_LEN;
+            obj.mesh.position.x += (obj.targetX - obj.mesh.position.x) * 0.14;
+          }
+
+          // Bird carry lift animation
+          const birdEnd = obj.mesh.userData.birdUntil || 0;
+          if (now < birdEnd) {
+            const p = 1 - (birdEnd - now) / 1400;
+            obj.mesh.position.y = Math.sin(p * Math.PI) * 2.4;
+          } else {
+            obj.mesh.position.y = isFrozen ? 0.01 : Math.sin(now * 0.012 + obj.baseZ) * 0.025;
+          }
+
+          // Banana slip 360° spin animation
+          const spinEnd = obj.mesh.userData.spinUntil || 0;
+          if (now < spinEnd) {
+            const sp = 1 - (spinEnd - now) / 720;
+            obj.mesh.rotation.y = sp * Math.PI * 2;
+          } else {
+            obj.mesh.rotation.y = 0;
+          }
+
+          // Golden shield geodesic bubble visibility + rotation
+          const bubble = obj.mesh.userData.shieldBubble;
+          if (bubble) {
+            const shOn = (carShields[code] || 0) > now;
+            bubble.visible = shOn;
+            if (shOn) bubble.rotation.y = t * 1.8;
+          }
+
           if (obj.mesh.position.x >= leadX) {
             leadX = obj.mesh.position.x;
             leadZ = obj.baseZ;
@@ -3240,10 +3370,34 @@
           if (fm) fm.opacity = now < (obj.mesh.userData.boostUntil || 0) ? 0.94 : 0.0;
         }
 
+        // Update transient 3D VFX items (bombs, ice crystals, confetti, sparks, bird wings)
+        const fxList = window._threeFxItems || [];
+        for (let i = fxList.length - 1; i >= 0; i--) {
+          const item = fxList[i];
+          const age = (now - item.born) / item.life;
+          if (age >= 1) {
+            try { layerFX.remove(item.mesh); } catch (_) {}
+            fxList.splice(i, 1);
+            continue;
+          }
+          if (item.update) item.update(age, t, now);
+        }
+
         // Track #1 car with golden pulsing ring
         leaderRing.position.set(leadX, 0.055, leadZ);
         const pulse = 1 + Math.sin(t * 6.0) * 0.14;
         leaderRing.scale.set(pulse, pulse, 1);
+
+        // Track tapped/selected car with glowing cyan ring
+        const trackedObj = (trackedCarCode && threeCars[trackedCarCode]) ? threeCars[trackedCarCode] : null;
+        if (trackedObj) {
+          selectionRing.visible = true;
+          selectionRing.position.set(trackedObj.mesh.position.x, 0.072, trackedObj.baseZ);
+          const sPulse = 1 + Math.sin(t * 4.5 + 1.1) * 0.12;
+          selectionRing.scale.set(sPulse, sPulse, 1);
+        } else {
+          selectionRing.visible = false;
+        }
 
         let goal;
         if (camPreset === 1) {
@@ -3255,8 +3409,26 @@
               Math.max(-totalW / 2, Math.min(totalW / 2, leadZ))
             ),
           };
+        } else if (camPreset === 3 && trackedObj) {
+          const tx = trackedObj.mesh.position.x;
+          const tz = trackedObj.baseZ;
+          goal = {
+            pos: clampCameraVec(new THREE.Vector3(tx - 7.4, 5.4, tz + 6.8)),
+            look: new THREE.Vector3(
+              Math.max(-TRACK_LEN / 2, Math.min(TRACK_LEN / 2, tx + 2.6)),
+              0.35,
+              Math.max(-totalW / 2, Math.min(totalW / 2, tz))
+            ),
+          };
         } else {
-          goal = computeFitCamera(camPreset);
+          goal = computeFitCamera(camPreset === 2 ? 2 : 0);
+        }
+
+        // Brief camera micro-shake on bomb blast
+        if (now < (window._threeShakeUntil || 0)) {
+          const sh = 0.22;
+          goal.pos.x += (Math.random() - 0.5) * sh;
+          goal.pos.y += (Math.random() - 0.5) * sh;
         }
 
         if (camSnap) {
@@ -3320,12 +3492,245 @@
     }
 
     document.getElementById('toggle3dBtn').addEventListener('click', () => set3DMode(!is3DMode));
-    document.getElementById('camToggleBtn').addEventListener('click', () => {
-      camPreset = (camPreset + 1) % 3;
-      camSnap = true;
-      const names = ['زاوية البث', 'تتبع المتصدر', 'من الأعلى'];
-      document.getElementById('camToggleBtn').textContent = `🎥 ${names[camPreset]}`;
+    let trackedCarCode = null;
+    window._threeFxItems = [];
+    window._threeLayerFX = null;
+    window._threeShakeUntil = 0;
+
+    function updateCamHudUI() {
+      document.querySelectorAll('#camAngleBar [data-cam]').forEach((b) => {
+        const idx = Number(b.dataset.cam);
+        b.classList.remove('active', 'track-active');
+        if (idx === camPreset) {
+          b.classList.add(idx === 3 ? 'track-active' : 'active');
+        }
+      });
+      const pill = document.getElementById('trackedCarPill');
+      if (pill) {
+        if (trackedCarCode) {
+          const c = appState?.countries?.find((x) => x.code === trackedCarCode);
+          pill.innerHTML = `🎯 ${c ? c.flag + ' ' + c.name : trackedCarCode} <span>✕</span>`;
+          pill.classList.remove('hidden');
+        } else {
+          pill.classList.add('hidden');
+        }
+      }
+    }
+
+    function selectTrackedCar3D(code) {
+      trackedCarCode = code;
+      camPreset = 3;
+      camSnap = false;
+      updateCamHudUI();
+      const c = appState?.countries?.find((x) => x.code === code);
+      showToast(`🎯 يتم الآن تتبع سيارة ${c ? c.flag + ' ' + c.name : code}`);
+    }
+
+    document.querySelectorAll('#camAngleBar [data-cam]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextCam = Number(btn.dataset.cam);
+        if (nextCam === 3 && !trackedCarCode) {
+          const codes = appState?.activeCountries || Object.keys(threeCars);
+          if (codes.length) {
+            trackedCarCode = codes[0];
+            showToast('اضغط على أي سيارة أخرى لتغيير التتبع');
+          }
+        }
+        camPreset = nextCam;
+        camSnap = nextCam !== 3;
+        updateCamHudUI();
+      });
     });
+
+    document.getElementById('trackedCarPill')?.addEventListener('click', () => {
+      trackedCarCode = null;
+      if (camPreset === 3) camPreset = 0;
+      camSnap = true;
+      updateCamHudUI();
+      showToast('تم إلغاء تتبع السيارة والعودة لزاوية البث');
+    });
+
+    function addTemp3DFx(mesh, lifeMs, updateFn) {
+      if (!window._threeLayerFX || !window.THREE) return;
+      window._threeLayerFX.add(mesh);
+      window._threeFxItems.push({ mesh, born: Date.now(), life: lifeMs, update: updateFn });
+    }
+
+    function spawn3DChaosFX(fxKey, code) {
+      if (!is3DMode || !window.THREE || !window._threeLayerFX) return;
+      const obj = threeCars[code];
+      if (!obj || !obj.mesh) return;
+      const x = obj.mesh.position.x;
+      const z = obj.baseZ;
+      const now = Date.now();
+
+      if (fxKey === 'shield') {
+        if (!obj.mesh.userData.shieldBubble) {
+          const bubble = new THREE.Mesh(
+            new THREE.IcosahedronGeometry(1.45, 1),
+            new THREE.MeshBasicMaterial({ color: '#f5c342', wireframe: false, transparent: true, opacity: 0.34 })
+          );
+          const wire = new THREE.Mesh(
+            new THREE.IcosahedronGeometry(1.48, 1),
+            new THREE.MeshBasicMaterial({ color: '#fff3b0', wireframe: true, transparent: true, opacity: 0.65 })
+          );
+          const g = new THREE.Group();
+          g.add(bubble);
+          g.add(wire);
+          g.position.set(0, 0.55, 0);
+          obj.mesh.add(g);
+          obj.mesh.userData.shieldBubble = g;
+        }
+        obj.mesh.userData.boostUntil = now + 2200;
+        return;
+      }
+
+      if (fxKey === 'punch_fwd') {
+        obj.mesh.userData.boostUntil = now + 2200;
+        const grp = new THREE.Group();
+        const flame = new THREE.Mesh(
+          new THREE.ConeGeometry(0.45, 1.8, 7),
+          new THREE.MeshBasicMaterial({ color: '#ff9800', transparent: true, opacity: 0.92 })
+        );
+        flame.rotation.z = Math.PI / 2;
+        flame.position.set(-1.1, 0.35, 0);
+        grp.add(flame);
+        grp.position.set(x, 0, z);
+        addTemp3DFx(grp, 650, (a) => {
+          grp.position.x = obj.mesh.position.x;
+          flame.scale.set(1 + a * 0.6, 1 + a * 0.9, 1 + a * 0.6);
+          flame.material.opacity = 1 - a;
+        });
+        return;
+      }
+
+      if (fxKey === 'bomb') {
+        window._threeShakeUntil = now + 450;
+        const grp = new THREE.Group();
+        const core = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.65, 0),
+          new THREE.MeshBasicMaterial({ color: '#ff5722', transparent: true, opacity: 0.95 })
+        );
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(0.7, 0.1, 6, 18),
+          new THREE.MeshBasicMaterial({ color: '#fde047', transparent: true, opacity: 0.92 })
+        );
+        ring.rotation.x = Math.PI / 2;
+        grp.add(core, ring);
+        grp.position.set(x, 0.45, z);
+        addTemp3DFx(grp, 850, (a) => {
+          core.scale.setScalar(1 + a * 2.1);
+          core.material.opacity = 1 - a;
+          ring.scale.setScalar(1 + a * 3.2);
+          ring.material.opacity = 1 - a;
+        });
+        return;
+      }
+
+      if (fxKey === 'banana') {
+        obj.mesh.userData.spinUntil = now + 720;
+        const stars = new THREE.Group();
+        for (let i = 0; i < 4; i++) {
+          const st = new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.18, 0),
+            new THREE.MeshBasicMaterial({ color: '#facc15', transparent: true, opacity: 0.95 })
+          );
+          const ang = (i / 4) * Math.PI * 2;
+          st.position.set(Math.cos(ang) * 0.85, 0.9, Math.sin(ang) * 0.85);
+          stars.add(st);
+        }
+        stars.position.set(x, 0, z);
+        addTemp3DFx(stars, 780, (a, t) => {
+          stars.position.x = obj.mesh.position.x;
+          stars.rotation.y = t * 8;
+          stars.children.forEach((c) => { c.material.opacity = 1 - a; });
+        });
+        return;
+      }
+
+      if (fxKey === 'trap') {
+        obj.mesh.userData.freezeUntil = now + 1500;
+        const ice = new THREE.Group();
+        for (let i = 0; i < 5; i++) {
+          const cry = new THREE.Mesh(
+            new THREE.ConeGeometry(0.24, 0.95 + (i % 2) * 0.35, 5),
+            new THREE.MeshBasicMaterial({ color: i % 2 ? '#67e8f9' : '#22d3ee', transparent: true, opacity: 0.88 })
+          );
+          const ang = (i / 5) * Math.PI * 2;
+          cry.position.set(Math.cos(ang) * 0.65, 0.42, Math.sin(ang) * 0.65);
+          cry.rotation.z = (Math.random() - 0.5) * 0.35;
+          ice.add(cry);
+        }
+        ice.position.set(x, 0, z);
+        addTemp3DFx(ice, 1500, (a) => {
+          ice.scale.y = a < 0.2 ? (a / 0.2) : (a > 0.8 ? (1 - a) / 0.2 : 1);
+        });
+        return;
+      }
+
+      if (fxKey === 'bird_carry') {
+        obj.mesh.userData.birdUntil = now + 1400;
+        const wingGrp = new THREE.Group();
+        const body = new THREE.Mesh(
+          new THREE.ConeGeometry(0.32, 0.9, 6),
+          new THREE.MeshBasicMaterial({ color: '#38bdf8' })
+        );
+        body.rotation.z = -Math.PI / 2;
+        const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.08, 1.1), new THREE.MeshBasicMaterial({ color: '#bae6fd' }));
+        wingL.position.set(0, 0.1, -0.55);
+        const wingR = wingL.clone();
+        wingR.position.z = 0.55;
+        wingGrp.add(body, wingL, wingR);
+        wingGrp.position.set(x, 1.4, z);
+        addTemp3DFx(wingGrp, 1400, (a, t) => {
+          wingGrp.position.x = obj.mesh.position.x;
+          wingGrp.position.y = obj.mesh.position.y + 1.25;
+          const flap = Math.sin(t * 20) * 0.55;
+          wingL.rotation.x = flap;
+          wingR.rotation.x = -flap;
+        });
+        return;
+      }
+
+      if (fxKey === 'punch_back') {
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(0.55, 0.09, 6, 14),
+          new THREE.MeshBasicMaterial({ color: '#ef4444', transparent: true, opacity: 0.9 })
+        );
+        ring.rotation.y = Math.PI / 2;
+        ring.position.set(x + 0.8, 0.45, z);
+        addTemp3DFx(ring, 550, (a) => {
+          ring.scale.setScalar(1 + a * 1.8);
+          ring.material.opacity = 1 - a;
+        });
+      }
+    }
+
+    function spawn3DConfetti(code) {
+      if (!is3DMode || !window.THREE || !window._threeLayerFX) return;
+      const obj = threeCars[code];
+      const cx = obj ? obj.mesh.position.x : 0;
+      const cz = obj ? obj.baseZ : 0;
+      const colors = ['#f5c342', '#22d3ee', '#ef4444', '#4ade80', '#ffffff'];
+      for (let i = 0; i < 24; i++) {
+        const p = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, 0.14, 0.06),
+          new THREE.MeshBasicMaterial({ color: colors[i % colors.length], transparent: true, opacity: 1 })
+        );
+        p.position.set(cx + (Math.random() - 0.5) * 3, 2.2 + Math.random() * 1.5, cz + (Math.random() - 0.5) * 4);
+        const vx = (Math.random() - 0.5) * 0.12;
+        const vy = 0.05 + Math.random() * 0.09;
+        const vz = (Math.random() - 0.5) * 0.12;
+        addTemp3DFx(p, 2100, (a) => {
+          p.position.x += vx;
+          p.position.y += vy - a * 0.14;
+          p.position.z += vz;
+          p.rotation.x += 0.14;
+          p.rotation.y += 0.18;
+          p.material.opacity = Math.max(0, 1 - a * 0.9);
+        });
+      }
+    }
 
     document.getElementById('envCycleBtn')?.addEventListener('click', () => {
       const idx = THEME_ORDER.indexOf(currentThemeKey);
@@ -3460,6 +3865,9 @@
       applyCarCurve2D(code, next);
       updateTop3();
 
+      if (typeof spawn3DChaosFX === 'function') {
+        spawn3DChaosFX(fxKey, code);
+      }
       if (ref?.car) {
         spawnFloatingFxIcon(ref.car, fx.icon);
         spawnBoostSparks(ref.car, document.body.classList.contains('theme-nes8bit'));
