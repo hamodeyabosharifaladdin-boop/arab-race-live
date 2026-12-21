@@ -166,8 +166,8 @@ function verifyControlAuth(req, res, next) {
 // ---------------------------------------------------------------------------
 // Temporary In-Memory Media Relay (A10 -> Server -> iPad 9, capped at 25 MB)
 // ---------------------------------------------------------------------------
-const MAX_MEDIA_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_MEDIA_TOTAL_BYTES = 25 * 1024 * 1024;
+const MAX_MEDIA_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_MEDIA_TOTAL_BYTES = 60 * 1024 * 1024;
 const mediaRelay = new Map();
 let mediaRelayBytes = 0;
 
@@ -372,7 +372,7 @@ const state = {
   roundNumber: 1,
   durationSec: 30,
   elapsedSec: 0,
-  autoRestartSec: 8,
+  autoRestartSec: 10,
   autoRestartAt: null,
   autoRestartEnabled: true,
   turboFinaleSec: 8,
@@ -427,13 +427,25 @@ const state = {
     modsList: [],
   },
   giftRules: [
-    { id: 'rose', name: 'وردة', coins: 1, boost: 4, tag: 'شائع', icon: '🌹' },
-    { id: 'ice_cream', name: 'آيس كريم', coins: 1, boost: 4, tag: 'شائع', icon: '🍦' },
-    { id: 'finger_heart', name: 'قلب باليد', coins: 5, boost: 10, tag: 'متوسط', icon: '🫰' },
-    { id: 'doughnut', name: 'دونات', coins: 30, boost: 22, tag: 'قوي', icon: '🍩' },
-    { id: 'sports_car', name: 'سيارة رياضية', coins: 100, boost: 45, tag: 'ناري', icon: '🏎️' },
-    { id: 'lion', name: 'أسد', coins: 500, boost: 90, tag: 'أسطوري', icon: '🦁' },
+    { id: 'rose', name: 'وردة', coins: 1, boost: 4, tag: 'شائع', icon: '🌹', durationSec: 5 },
+    { id: 'ice_cream', name: 'آيس كريم', coins: 1, boost: 4, tag: 'شائع', icon: '🍦', durationSec: 5 },
+    { id: 'gg', name: 'GG', coins: 1, boost: 4, tag: 'شائع', icon: '🎮', durationSec: 5 },
+    { id: 'finger_heart', name: 'قلب باليد', coins: 5, boost: 10, tag: 'متوسط', icon: '🫰', durationSec: 8 },
+    { id: 'heart_me', name: 'قلب البث', coins: 10, boost: 14, tag: 'متوسط', icon: '💖', durationSec: 10 },
+    { id: 'rosa', name: 'روزا', coins: 10, boost: 14, tag: 'متوسط', icon: '🌷', durationSec: 10 },
+    { id: 'doughnut', name: 'دونات', coins: 30, boost: 22, tag: 'قوي', icon: '🍩', durationSec: 15 },
+    { id: 'confetti', name: 'قصاصات', coins: 50, boost: 30, tag: 'قوي', icon: '🎉', durationSec: 15 },
+    { id: 'sports_car', name: 'سيارة رياضية', coins: 100, boost: 45, tag: 'ناري', icon: '🏎️', durationSec: 20 },
+    { id: 'crown', name: 'تاج ملكي', coins: 199, boost: 60, tag: 'ناري', icon: '👑', durationSec: 30 },
+    { id: 'lion', name: 'أسد', coins: 500, boost: 90, tag: 'أسطوري', icon: '🦁', durationSec: 45 },
+    { id: 'universe', name: 'الكون', coins: 1000, boost: 100, tag: 'أسطوري', icon: '🌌', durationSec: 60 },
   ],
+  bannedWords: ['سبام', 'http://', 'https://'],
+  vipEntries: [],
+  likesMode: 'last_team',
+  commentCounts: {},
+  lastCommentTextByUser: {},
+  chaosConfig: { autoBirdSec: 20, saboteurTop3Only: true, autoModSec: 7 },
   likesPerBoost: 10,
   keywordRules: [
     { word: 'السلام عليكم', reply: 'وعليكم السلام وأهلاً بك في البث!', active: true },
@@ -819,14 +831,31 @@ function handleIncomingJoin(name) {
   triggerRelayMediaByEvent('join');
 }
 
+function getTop3CodesServer() {
+  return [...state.activeCountries]
+    .sort((a, b) => Number(state.progress[b] || 0) - Number(state.progress[a] || 0))
+    .slice(0, 3);
+}
+
 function handleIncomingComment(name, text) {
   const safeName = String(name || 'متابع').slice(0, 40);
-  const safeText = String(text || '').slice(0, 200);
+  const safeText = String(text || '').trim().slice(0, 200);
+  if (!safeText) return;
+  // Light spam & banned words filter
+  const lowTxt = safeText.toLowerCase();
+  if ((state.bannedWords || []).some((w) => w && lowTxt.includes(String(w).toLowerCase()))) return;
+  if (state.lastCommentTextByUser && state.lastCommentTextByUser[safeName] === safeText) return;
+  if (state.lastCommentTextByUser) boundedSet(state.lastCommentTextByUser, safeName, safeText);
+
   state.stats.totalComments += 1;
   const now = Date.now();
   const last = state.userLastCommentAt[safeName] || 0;
-  if (now - last < state.cooldownSec * 1000) return;
+  if (now - last < Math.max(1, Number(state.cooldownSec) || 5) * 1000) return;
   boundedSet(state.userLastCommentAt, safeName, now);
+
+  // Track Top Commenter MVP
+  if (!state.commentCounts) state.commentCounts = {};
+  state.commentCounts[safeName] = (state.commentCounts[safeName] || 0) + 1;
 
   for (const kr of state.keywordRules) {
     if (kr.active && safeText.includes(kr.word)) {
@@ -835,16 +864,45 @@ function handleIncomingComment(name, text) {
     }
   }
 
+  // Round-length-aware dynamic comment boost
+  const boostFactor = Math.max(1, Math.min(2.2, (Number(state.durationSec) || 30) / 30));
   const matched = matchCountry(safeText);
-  if (matched) {
+  // Keep user team locked once chosen (#16)
+  if (matched && !state.userTeams[safeName]) {
     boundedSet(state.userTeams, safeName, matched.code);
+  }
+  const targetCode = matched ? matched.code : state.userTeams[safeName];
+
+  // Chaos Mod command by comment requires country name/code + command word (#15)
+  if (matched) {
+    const cmdMap = [
+      { words: ['بوكس', 'لكمة'], fx: 'punch_fwd' },
+      { words: ['طائر', 'طير'], fx: 'bird_carry' },
+      { words: ['درع', 'حماية', 'تيربو'], fx: 'shield' },
+      { words: ['قنبلة', 'انفجار'], fx: 'bomb' },
+      { words: ['موز', 'موزة'], fx: 'banana' },
+      { words: ['فخ', 'حفرة', 'ثلج', 'تجميد'], fx: 'trap' },
+      { words: ['يد', 'إرجاع'], fx: 'punch_back' },
+    ];
+    for (const entry of cmdMap) {
+      if (entry.words.some((w) => safeText.includes(w))) {
+        io.emit('chaos:trigger', { fxKey: entry.fx, code: matched.code, actor: safeName, source: 'comment' });
+        break;
+      }
+    }
     pushLog('comment', `${safeName}: "${safeText}" → ${matched.flag} ${matched.name}`, { code: matched.code });
-    advanceCountry(matched.code, 3.2, safeName, 'comment', 0);
+    advanceCountry(matched.code, Number((3.2 * boostFactor).toFixed(1)), safeName, 'comment', 0);
   } else {
     pushLog('comment', `${safeName}: "${safeText}"`);
-    const team = state.userTeams[safeName];
-    if (team) advanceCountry(team, 1.5, safeName, 'comment', 0);
+    if (targetCode) advanceCountry(targetCode, Number((1.5 * boostFactor).toFixed(1)), safeName, 'comment', 0);
   }
+  io.emit('stats:counters', {
+    likes: state.stats.totalLikes || 0,
+    comments: state.stats.totalComments || 0,
+    shares: state.stats.totalShares || 0,
+    follows: state.stats.totalFollows || 0,
+    reposts: state.stats.totalReposts || 0,
+  });
 }
 
 function handleIncomingLike(name, likeCount = 1) {
@@ -854,15 +912,77 @@ function handleIncomingLike(name, likeCount = 1) {
   state.goal.current = Math.min(state.goal.target, state.goal.current + count);
   if (state.goal.current >= state.goal.target) {
     state.goal.current = 0;
-    state.hotTicker = '🎉 اكتمل هدف اللايكات! تعزيز جماعي لجميع الدول!';
-    for (const code of state.activeCountries) advanceCountry(code, 4, 'هدف الجمهور', 'like', 0);
+    state.hotTicker = '🎉 اكتمل هدف اللايكات! جولة ذهبية + تبديل البيئة + قصاصات + تيربو للكل!';
+    state.happyHourActive = true;
+    io.emit('goal:celebrate', { reason: 'likes_goal', switchTheme: true });
+    for (const code of state.activeCountries) advanceCountry(code, 5, 'هدف الجمهور', 'like', 0);
   }
-  const team = state.userTeams[safeName];
-  if (team) {
-    const boosts = Math.max(1, Math.floor(count / Math.max(1, state.likesPerBoost)));
-    advanceCountry(team, boosts * 1.4, safeName, 'like', 0);
+  // #19: Every 10 likes boosts last/user team or random when likesMode === 'random'
+  if (state.likesMode === 'random') {
+    const rnd = state.activeCountries[Math.floor(Math.random() * state.activeCountries.length)];
+    if (rnd && count >= state.likesPerBoost) advanceCountry(rnd, 1.8, safeName, 'like', 0);
+  } else {
+    const team = state.userTeams[safeName] || state.activeCountries[state.activeCountries.length - 1];
+    if (team && count >= 1) {
+      const boosts = Math.max(1, Math.floor(count / Math.max(1, state.likesPerBoost)));
+      advanceCountry(team, boosts * 1.4, safeName, 'like', 0);
+    }
   }
   io.emit('goal:update', state.goal);
+  io.emit('stats:counters', {
+    likes: state.stats.totalLikes || 0,
+    comments: state.stats.totalComments || 0,
+    shares: state.stats.totalShares || 0,
+    follows: state.stats.totalFollows || 0,
+    reposts: state.stats.totalReposts || 0,
+  });
+}
+
+function handleIncomingShare(name) {
+  const safeName = String(name || 'متابع').slice(0, 40);
+  state.stats.totalShares = (state.stats.totalShares || 0) + 1;
+  const team = state.userTeams[safeName] || state.activeCountries[Math.floor(Math.random() * state.activeCountries.length)];
+  // #21: 10s Shield + bonus every 10 shares
+  io.emit('chaos:trigger', { fxKey: 'shield', code: team, actor: safeName, source: 'share', durationSec: 10 });
+  if (state.stats.totalShares % 10 === 0) {
+    advanceCountry(team, 10, safeName, 'share', 0);
+    io.emit('tts:speak', { text: `شكراً ${safeName} على 10 مشاركات! دفعة قوية!`, source: 'share' });
+  }
+  pushLog('join', `🔁 ${safeName} شارك البث — درع حماية 10ث`, { code: team });
+  io.emit('stats:counters', {
+    likes: state.stats.totalLikes || 0,
+    comments: state.stats.totalComments || 0,
+    shares: state.stats.totalShares || 0,
+    follows: state.stats.totalFollows || 0,
+    reposts: state.stats.totalReposts || 0,
+  });
+}
+
+function handleIncomingFollow(name) {
+  const safeName = String(name || 'متابع').slice(0, 40);
+  state.stats.totalFollows = (state.stats.totalFollows || 0) + 1;
+  const txt = `أهلاً بمتابعنا الجديد ${safeName}!`;
+  io.emit('live:welcome', { name: safeName, text: txt, source: 'follow' });
+  io.emit('tts:speak', { text: txt, source: 'follow' });
+  pushLog('join', `⭐ متابعة جديدة من ${safeName}`);
+  io.emit('stats:counters', {
+    likes: state.stats.totalLikes || 0,
+    comments: state.stats.totalComments || 0,
+    shares: state.stats.totalShares || 0,
+    follows: state.stats.totalFollows || 0,
+    reposts: state.stats.totalReposts || 0,
+  });
+}
+
+function handleIncomingRepost(name) {
+  const safeName = String(name || 'متابع').slice(0, 40);
+  state.stats.totalReposts = (state.stats.totalReposts || 0) + 1;
+  const gifts = state.giftRules || [];
+  if (gifts.length) {
+    const rndGift = gifts[Math.floor(Math.random() * Math.min(6, gifts.length))];
+    handleIncomingGift(safeName, rndGift.name, rndGift.coins || 1);
+    pushLog('gift', `🔄 إعادة نشر من ${safeName} → هدية مجانية: ${rndGift.name}`);
+  }
 }
 
 function handleIncomingGift(name, giftName, coins = 1) {
@@ -875,11 +995,45 @@ function handleIncomingGift(name, giftName, coins = 1) {
 
   const rule = state.giftRules.find((g) => g.name === safeGift || g.id === safeGift);
   const boostPower = rule ? rule.boost : Math.min(80, Math.max(4, Math.sqrt(safeCoins) * 5));
+  const autoDurSec = rule?.durationSec
+    ? Math.max(3, Math.min(60, Number(rule.durationSec)))
+    : Math.max(5, Math.min(60, Math.round(safeCoins * 0.15 + 5)));
   const team = state.userTeams[safeName] || state.activeCountries[Math.floor(Math.random() * state.activeCountries.length)];
   const cObj = COUNTRIES.find((c) => c.code === team);
 
+  // Special gift automations (#5, #6, #7, #9, #10)
+  if (safeCoins >= 500 || rule?.id === 'lion' || rule?.id === 'universe') {
+    const others = state.activeCountries.filter((c) => c !== team);
+    others.slice(0, 6).forEach((oc) => {
+      io.emit('chaos:trigger', { fxKey: 'trap', code: oc, actor: safeName, source: 'gift_lion' });
+    });
+    io.emit('chaos:trigger', { fxKey: 'shield', code: team, actor: safeName, source: 'gift_lion', durationSec: 10 });
+  } else if (safeCoins >= 100 || rule?.id === 'sports_car' || rule?.id === 'crown') {
+    io.emit('chaos:trigger', { fxKey: 'shield', code: team, actor: safeName, source: 'gift_car', durationSec: 10 });
+    io.emit('chaos:trigger', { fxKey: 'bomb', code: getTop3CodesServer().find((x) => x !== team) || team, actor: safeName, source: 'gift_car' });
+  } else if (safeCoins <= 5) {
+    const pool = ['punch_fwd', 'shield', 'bomb', 'banana', 'trap', 'punch_back'];
+    const fxKey = pool[Math.floor(Math.random() * pool.length)];
+    const top3 = getTop3CodesServer();
+    const target = (['bomb', 'banana', 'trap', 'punch_back'].includes(fxKey) && state.chaosConfig?.saboteurTop3Only && top3.length)
+      ? top3[Math.floor(Math.random() * top3.length)]
+      : team;
+    io.emit('chaos:trigger', { fxKey, code: target, actor: safeName, source: 'gift_small' });
+  }
+
   pushLog('gift', `${safeName} أرسل ${safeGift} (${safeCoins} عملة) → ${cObj ? cObj.flag + ' ' + cObj.name : team}`, { coins: safeCoins, giftName: safeGift, code: team });
-  io.emit('live:gift', { name: safeName, giftName: safeGift, coins: safeCoins, code: team, countryName: cObj?.name });
+  io.emit('live:gift', {
+    name: safeName,
+    giftName: safeGift,
+    coins: safeCoins,
+    code: team,
+    countryName: cObj?.name,
+    flag: cObj?.flag,
+    icon: rule?.icon || '🎁',
+    durationSec: autoDurSec,
+    cardDurationSec: 3,
+  });
+  io.emit('tts:speak', { text: `شكراً يا ${safeName} على ${safeGift} لـ ${cObj?.name || 'فريقك'}`, source: 'gift' });
   triggerRelayMediaByEvent('gift');
   advanceCountry(team, boostPower, safeName, 'gift', safeCoins);
 }
@@ -946,8 +1100,21 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
     const client = new WebcastPushConnection(username, tiktokOpts);
     tiktokClient = client;
 
-    client.on('member', (d) => handleIncomingJoin(d.nickname || d.uniqueId || 'متابع'));
+    client.on('member', (d) => {
+      const nm = d.nickname || d.uniqueId || 'متابع';
+      handleIncomingJoin(nm);
+      const vip = (state.vipEntries || []).find((v) => v && v.username && nm.toLowerCase().includes(String(v.username).replace(/^@/, '').toLowerCase()));
+      if (vip) io.emit('vip:enter', { name: nm, mediaUrl: vip.mediaUrl || '', durationSec: Math.min(60, Math.max(2, Number(vip.durationSec) || 5)) });
+    });
     client.on('chat', (d) => handleIncomingComment(d.nickname || d.uniqueId || 'متابع', d.comment || ''));
+    client.on('share', (d) => handleIncomingShare(d.nickname || d.uniqueId || 'متابع'));
+    client.on('follow', (d) => handleIncomingFollow(d.nickname || d.uniqueId || 'متابع'));
+    client.on('social', (d) => {
+      const dt = String(d?.displayType || '').toLowerCase();
+      if (dt.includes('share')) handleIncomingShare(d.nickname || d.uniqueId || 'متابع');
+      else if (dt.includes('follow')) handleIncomingFollow(d.nickname || d.uniqueId || 'متابع');
+      else if (dt.includes('repost')) handleIncomingRepost(d.nickname || d.uniqueId || 'متابع');
+    });
     client.on('like', (d) => handleIncomingLike(d.nickname || d.uniqueId || 'متابع', d.likeCount || 1));
     client.on('gift', (d) => {
       if (d.giftType === 1 && !d.repeatEnd) return;
@@ -1393,6 +1560,9 @@ io.on('connection', (socket) => {
       pushAudit('المالك', 'تحديث صلاحيات التحكم والأمان', 'allowed');
     }
     if (Array.isArray(patch.giftRules)) state.giftRules = sanitizeGiftRules(patch.giftRules);
+    if (patch.likesMode === 'random' || patch.likesMode === 'last_team') state.likesMode = patch.likesMode;
+    if (Array.isArray(patch.vipEntries)) state.vipEntries = patch.vipEntries.slice(0, 100);
+    if (Array.isArray(patch.bannedWords)) state.bannedWords = patch.bannedWords.slice(0, 80).map((w) => String(w || '').trim()).filter(Boolean);
     if (Array.isArray(patch.keywordRules)) state.keywordRules = sanitizeKeywordRules(patch.keywordRules);
     emitState();
   }));
@@ -1415,6 +1585,26 @@ io.on('connection', (socket) => {
     pushAudit('المالك', `موافقة على تنفيذ: ${safeList.map((a) => a.label).join(', ')}`, 'allowed');
   }));
 
+  socket.on('gifts:resetDefault', requireController(() => {
+    state.giftRules = [
+      { id: 'rose', name: 'وردة', coins: 1, boost: 4, tag: 'شائع', icon: '🌹', durationSec: 5 },
+      { id: 'ice_cream', name: 'آيس كريم', coins: 1, boost: 4, tag: 'شائع', icon: '🍦', durationSec: 5 },
+      { id: 'gg', name: 'GG', coins: 1, boost: 4, tag: 'شائع', icon: '🎮', durationSec: 5 },
+      { id: 'finger_heart', name: 'قلب باليد', coins: 5, boost: 10, tag: 'متوسط', icon: '🫰', durationSec: 8 },
+      { id: 'heart_me', name: 'قلب البث', coins: 10, boost: 14, tag: 'متوسط', icon: '💖', durationSec: 10 },
+      { id: 'rosa', name: 'روزا', coins: 10, boost: 14, tag: 'متوسط', icon: '🌷', durationSec: 10 },
+      { id: 'doughnut', name: 'دونات', coins: 30, boost: 22, tag: 'قوي', icon: '🍩', durationSec: 15 },
+      { id: 'confetti', name: 'قصاصات', coins: 50, boost: 30, tag: 'قوي', icon: '🎉', durationSec: 15 },
+      { id: 'sports_car', name: 'سيارة رياضية', coins: 100, boost: 45, tag: 'ناري', icon: '🏎️', durationSec: 20 },
+      { id: 'crown', name: 'تاج ملكي', coins: 199, boost: 60, tag: 'ناري', icon: '👑', durationSec: 30 },
+      { id: 'lion', name: 'أسد', coins: 500, boost: 90, tag: 'أسطوري', icon: '🦁', durationSec: 45 },
+      { id: 'universe', name: 'الكون', coins: 1000, boost: 100, tag: 'أسطوري', icon: '🌌', durationSec: 60 },
+    ];
+    emitState();
+  }));
+  socket.on('chaos:manual', requireController(({ fxKey, code } = {}) => {
+    if (fxKey) io.emit('chaos:trigger', { fxKey, code: code || null, actor: 'التحكم', source: 'manual' });
+  }));
   socket.on('media:trigger', requireController((payload = {}) => {
     const id = String(payload?.id || '');
     const relay = mediaRelay.get(id);
