@@ -684,7 +684,6 @@ function finishRace(forcedWinnerCode = null) {
     autoRestartTimer = null;
   }
   state.autoRestartAt = null;
-  state.autoRestartAt = null;
 
   if (state.autoRestartEnabled && !state.killSwitch) {
     const delaySec = Math.max(1, Math.min(10, Number(state.autoRestartSec) || 8));
@@ -695,8 +694,12 @@ function finishRace(forcedWinnerCode = null) {
       autoRestartTimer = null;
       state.autoRestartAt = null;
       if (state.killSwitch) return;
-      resetRace(true);
-      startRace();
+      try {
+        resetRace(true);
+        startRace();
+      } catch (err) {
+        console.error('[autoRestart] error:', err);
+      }
     }, delaySec * 1000);
   }
 }
@@ -710,7 +713,29 @@ function stopTimers() {
     clearTimeout(autoRestartTimer);
     autoRestartTimer = null;
   }
+  state.autoRestartAt = null;
 }
+
+
+// Fail-safe watchdog: guarantees round transition never stalls past autoRestartAt (max 10s)
+const autoRestartWatchdog = setInterval(() => {
+  if (
+    state.mode === 'finished' &&
+    state.autoRestartEnabled &&
+    !state.killSwitch &&
+    state.autoRestartAt &&
+    Date.now() >= state.autoRestartAt
+  ) {
+    if (autoRestartTimer) {
+      clearTimeout(autoRestartTimer);
+      autoRestartTimer = null;
+    }
+    state.autoRestartAt = null;
+    resetRace(true);
+    startRace();
+  }
+}, 1000);
+if (typeof autoRestartWatchdog.unref === 'function') autoRestartWatchdog.unref();
 
 function startRace() {
   if (state.killSwitch) return;
@@ -729,6 +754,7 @@ function startRace() {
     }
   }, 500);
 
+  io.emit('race:started', { roundNumber: state.roundNumber });
   emitState();
 }
 
