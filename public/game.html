@@ -1434,11 +1434,31 @@
             ? Math.min(Date.now() + 10000, Number(s.autoRestartAt))
             : (window.__nextRoundTargetTs && !wasHidden ? window.__nextRoundTargetTs : Date.now() + maxSec * 1000);
           window.__nextRoundTargetTs = targetTs;
+          let lastRecoveryTry = 0;
           const updateCountdownText = () => {
-            const remSec = Math.max(0, Math.min(10, Math.ceil((window.__nextRoundTargetTs - Date.now()) / 1000)));
+            const diffMs = window.__nextRoundTargetTs - Date.now();
+            const remSec = Math.max(0, Math.min(10, Math.ceil(diffMs / 1000)));
             hintEl.textContent = remSec > 0
               ? `جولة جديدة تلقائياً خلال ${remSec} ثوانٍ...`
               : 'جاري الانتقال للجولة التالية الآن...';
+            // Client fail-safe recovery if countdown passed >1s and still stuck on finished screen
+            if (diffMs < -1000 && Date.now() - lastRecoveryTry > 2000) {
+              lastRecoveryTry = Date.now();
+              if (socket && !socket.connected) {
+                try { socket.connect(); } catch (_) {}
+              }
+              fetch('/api/state', { cache: 'no-store' })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((fresh) => {
+                  if (fresh && fresh.mode !== 'finished') {
+                    renderState(fresh);
+                  } else if (socket && socket.connected && authToken) {
+                    socket.emit('race:reset', true);
+                    socket.emit('race:start');
+                  }
+                })
+                .catch(() => {});
+            }
           };
           updateCountdownText();
           if (window.__nextRoundIv) clearInterval(window.__nextRoundIv);
@@ -1500,6 +1520,11 @@
         }
       });
       socket.on('state:sync', renderState);
+      socket.on('race:started', () => {
+        document.getElementById('podiumOverlay')?.classList.add('hidden');
+        stopFireworks();
+        if (window.__nextRoundIv) { clearInterval(window.__nextRoundIv); window.__nextRoundIv = null; }
+      });
       socket.on('race:tick', ({ elapsedSec, durationSec, mode }) => {
         const rem = durationSec - elapsedSec;
         document.getElementById('timerBadge').textContent = formatMMSS(rem);
