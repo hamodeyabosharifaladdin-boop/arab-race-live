@@ -771,6 +771,16 @@
                 <option value="flag">علم فقط</option>
               </select>
             </div>
+            <div style="margin-top:8px;">
+              <label for="themeSwitchModeSelect" style="font-size:11px;font-weight:800;color:#ffe89e;display:block;margin-bottom:4px;">🔄 نظام تبديل البيئات والخلفيات</label>
+              <select id="themeSwitchModeSelect" style="width:100%;">
+                <option value="manual">يدوي فقط (من الزر أو القائمة)</option>
+                <option value="round">تلقائي مع كل جولة جديدة</option>
+                <option value="timer">تلقائي كل 30 ثانية أثناء السباق</option>
+                <option value="comment">تفاعلي عند التعليق / الدعم (بفاصل 12 ث)</option>
+                <option value="goal">تفاعلي عند تحقق هدف اللايكات</option>
+              </select>
+            </div>
             <button class="btn btn-sm btn-cyan" id="toggleCleanFs" style="width:100%;margin-top:8px;">وضع العرض الصافي للبث</button>
           </div>
 
@@ -1201,6 +1211,37 @@
       ice: '❄️ الجليد',
     };
     let currentThemeKey = 'classic';
+    let themeSwitchMode = 'manual';
+    try { themeSwitchMode = localStorage.getItem('arab_race_theme_mode') || 'manual'; } catch (_) {}
+    let lastAutoSwitchAt = 0;
+    let lastSeenRoundNum = null;
+    let lastGoalComplete = false;
+    let timerThemeIv = null;
+
+    function cycleThemeAuto(reasonText = 'تلقائي') {
+      const now = Date.now();
+      if (now - lastAutoSwitchAt < 3000) return;
+      lastAutoSwitchAt = now;
+      const idx = THEME_ORDER.indexOf(currentThemeKey);
+      const next = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+      applyTheme(next);
+      try { socket?.emit('settings:update', { theme: next }); } catch (_) {}
+      showToast(`🔄 ${reasonText}: ${THEME_LABELS[next]}`);
+    }
+
+    function applyThemeSwitchMode(mode) {
+      const allowed = ['manual', 'round', 'timer', 'comment', 'goal'];
+      themeSwitchMode = allowed.includes(mode) ? mode : 'manual';
+      try { localStorage.setItem('arab_race_theme_mode', themeSwitchMode); } catch (_) {}
+      const sel = document.getElementById('themeSwitchModeSelect');
+      if (sel && sel.value !== themeSwitchMode) sel.value = themeSwitchMode;
+      if (timerThemeIv) { clearInterval(timerThemeIv); timerThemeIv = null; }
+      if (themeSwitchMode === 'timer') {
+        timerThemeIv = setInterval(() => {
+          if (appState?.mode === 'running') cycleThemeAuto('تبديل تلقائي (30ث)');
+        }, 30000);
+      }
+    }
 
     function updateEnvButtonLabel(t) {
       const btn = document.getElementById('envCycleBtn');
@@ -1333,6 +1374,15 @@
       updateBroadcastBadge(s.tiktok);
       updateSyncBox(s);
       applyTheme(s.theme);
+      if (lastSeenRoundNum !== null && s.roundNumber > lastSeenRoundNum && themeSwitchMode === 'round') {
+        cycleThemeAuto(`جولة جديدة #${s.roundNumber}`);
+      }
+      lastSeenRoundNum = s.roundNumber;
+      const goalNowDone = Boolean(s.goal && s.goal.target > 0 && s.goal.current >= s.goal.target);
+      if (!lastGoalComplete && goalNowDone && themeSwitchMode === 'goal') {
+        cycleThemeAuto('تحقق هدف اللايكات');
+      }
+      lastGoalComplete = goalNowDone;
       document.getElementById('roundBadge').textContent = `الجولة #${s.roundNumber}`;
       document.getElementById('timerBadge').textContent = formatMMSS(s.durationSec - s.elapsedSec);
       document.getElementById('hotTicker').textContent = s.hotTicker;
@@ -1454,6 +1504,9 @@
         playBeep(500 + combo * 90, 0.06, 'sine');
         if (threeCars[code]?.mesh?.userData) threeCars[code].mesh.userData.boostUntil = Date.now() + 700;
         setTimeout(() => ref.car.classList.remove('boosting'), 450);
+        if (themeSwitchMode === 'comment' && Date.now() - lastAutoSwitchAt > 12000) {
+          cycleThemeAuto('تفاعل الجمهور');
+        }
       });
       socket.on('live:welcome', ({ text }) => {
         showToast(`👋 ${text}`);
@@ -2959,6 +3012,16 @@
       try { socket?.emit('settings:update', { theme: next }); } catch (_) {}
       showToast(`تم تبديل البيئة: ${THEME_LABELS[next]}`);
     });
+
+    const tModeSel = document.getElementById('themeSwitchModeSelect');
+    if (tModeSel) {
+      tModeSel.value = themeSwitchMode;
+      tModeSel.addEventListener('change', (e) => {
+        applyThemeSwitchMode(e.target.value);
+        showToast('تم تحديث نظام تبديل البيئات');
+      });
+    }
+    applyThemeSwitchMode(themeSwitchMode);
 
     // Start live connection immediately
     connectSocket();
