@@ -2233,8 +2233,14 @@
       threeLoading = true;
       return new Promise((resolve) => {
         const sc = document.createElement('script');
-        sc.src = 'https://unpkg.com/three@0.160.0/build/three.min.js';
-        sc.onload = () => { threeLoading = false; resolve(true); };
+        sc.src = 'https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js';
+        sc.onload = () => {
+          const gl = document.createElement('script');
+          gl.src = 'https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js';
+          gl.onload = () => { threeLoading = false; resolve(true); };
+          gl.onerror = () => { threeLoading = false; resolve(true); };
+          document.head.appendChild(gl);
+        };
         sc.onerror = () => { threeLoading = false; resolve(false); };
         document.head.appendChild(sc);
       });
@@ -2790,6 +2796,52 @@
     }
 
     // Build a Kenney Car Kit inspired low-poly 3D car
+
+    // Official Kenney Car Kit pure cars (.glb) placed under /assets/models/
+    const KENNEY_CAR_FILES = [
+      'race.glb', 'race-future.glb', 'sedan-sports.glb', 'hatchback-sports.glb',
+      'sedan.glb', 'suv-luxury.glb', 'suv.glb', 'taxi.glb', 'police.glb',
+      'kart-oobi.glb', 'kart-oodi.glb', 'kart-ooli.glb', 'kart-oopi.glb', 'kart-oozi.glb'
+    ];
+    const kenneyGlbCache = {};
+    let kenneyGltfLoader = null;
+
+    function attachKenneyGlbCar(wrapperGroup, idx) {
+      const THREE = window.THREE;
+      if (!THREE || !THREE.GLTFLoader) return;
+      if (!kenneyGltfLoader) kenneyGltfLoader = new THREE.GLTFLoader();
+      const file = KENNEY_CAR_FILES[idx % KENNEY_CAR_FILES.length];
+      const url = `/assets/models/${file}`;
+
+      const applyModel = (gltfScene) => {
+        const model = gltfScene.clone(true);
+        // Hide placeholder body boxes while keeping boost exhaust flame mesh
+        wrapperGroup.children.forEach((ch) => {
+          if (ch.material && ch.material === wrapperGroup.userData.flameMat) return;
+          ch.visible = false;
+        });
+        // Rotate Kenney forward (+Z) to track direction (+X) & normalize size
+        model.rotation.y = Math.PI / 2;
+        model.scale.setScalar(0.62);
+        model.position.set(0, 0, 0);
+        wrapperGroup.add(model);
+      };
+
+      if (kenneyGlbCache[file]) {
+        applyModel(kenneyGlbCache[file]);
+        return;
+      }
+      kenneyGltfLoader.load(
+        url,
+        (gltf) => {
+          kenneyGlbCache[file] = gltf.scene;
+          applyModel(gltf.scene);
+        },
+        undefined,
+        () => { /* Keep built-in low-poly fallback silently if /assets/models/ not uploaded yet */ }
+      );
+    }
+
     function createKenneyStyleCar(hexColor) {
       const THREE = window.THREE;
       const g = new THREE.Group();
@@ -3071,6 +3123,7 @@
         car.position.set(-TRACK_LEN / 2, 0, z);
         layerCars.add(car);
         threeCars[c.code] = { mesh: car, targetX: -TRACK_LEN / 2, baseZ: z };
+        if (typeof attachKenneyGlbCar === 'function') attachKenneyGlbCar(car, idx);
       });
 
       // Live golden leader halo ring in layerFX tracking whoever is in #1 place
