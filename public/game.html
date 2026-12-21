@@ -60,19 +60,42 @@
     .track-board {
       flex: 1;
       min-height: 0;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
       position: relative;
       background-color: #162238;
       background-image: url('/assets/tracks/track-classic.jpg');
       background-size: 100% 100%;
       background-position: center;
-      border: 2px solid rgba(245, 195, 66, 0.72);
+      border: 2px solid rgba(212, 160, 23, 0.85);
       border-radius: 12px;
-      padding: 5.2% 4.2% 4.8% 1.2%;
       overflow: hidden;
     }
+    .lanes-layer {
+      position: absolute;
+      left: 1.0%;
+      right: 5.6%;
+      top: 13.4%;
+      bottom: 9.0%;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .lanes-layer::before {
+      content: '';
+      position: absolute;
+      left: -2px;
+      top: -2px;
+      bottom: -2px;
+      width: 116px;
+      background: linear-gradient(90deg, rgba(6, 14, 42, 0.90) 82%, rgba(6, 14, 42, 0.0) 100%);
+      border-radius: 8px 0 0 8px;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .track-board.bg-classic .lanes-layer { top: 13.5%; bottom: 7.4%; }
+    .track-board.bg-hourglass .lanes-layer { top: 12.6%; bottom: 8.6%; }
+    .track-board.bg-meadow .lanes-layer { top: 12.4%; bottom: 8.4%; }
+    .track-board.bg-castle .lanes-layer { top: 13.8%; bottom: 9.6%; }
+    .track-board.bg-ice .lanes-layer { top: 13.4%; bottom: 9.5%; }
     .track-board.bg-classic { background-image: url('/assets/tracks/track-classic.jpg'); }
     .track-board.bg-hourglass { background-image: url('/assets/tracks/track-hourglass.jpg'); }
     .track-board.bg-meadow { background-image: url('/assets/tracks/track-meadow.jpg'); }
@@ -85,7 +108,8 @@
       gap: 6px;
       direction: ltr;
       position: relative;
-      border-bottom: 1px dashed rgba(255, 255, 255, 0.14);
+      z-index: 1;
+      border-bottom: 1px dashed rgba(255, 255, 255, 0.16);
       padding-right: 34px;
     }
     .lane:last-child { border-bottom: none; }
@@ -609,7 +633,7 @@
     </div>
 
     <div class="track-board" id="trackBoard">
-      <!-- START & FINISH are built into the 5 track backgrounds -->
+      <div class="lanes-layer" id="lanesLayer"></div>
     </div>
 
     <div id="threeStage" class="hidden">
@@ -1153,7 +1177,7 @@
     }
 
     function buildTracks(countries, activeCodes, labelFormat, carSprites = []) {
-      const board = document.getElementById('trackBoard');
+      const board = document.getElementById('lanesLayer') || document.getElementById('trackBoard');
       board.querySelectorAll('.lane').forEach((n) => n.remove());
       const active = countries.filter((c) => activeCodes.includes(c.code));
       active.forEach((c, idx) => {
