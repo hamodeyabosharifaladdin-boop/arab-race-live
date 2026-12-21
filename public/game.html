@@ -70,7 +70,7 @@
       background-position: center;
       border: 2px solid rgba(245, 195, 66, 0.72);
       border-radius: 12px;
-      padding: 6% 4.5% 5.5% 1.5%;
+      padding: 5.2% 4.2% 4.8% 1.2%;
       overflow: hidden;
     }
     .track-board.bg-classic { background-image: url('/assets/tracks/track-classic.jpg'); }
@@ -93,21 +93,84 @@
       background: linear-gradient(90deg, transparent 0%, rgba(245, 195, 66, 0.18) 80%, rgba(72, 168, 40, 0.28) 100%);
     }
     .lane-label {
-      width: 96px;
+      width: 110px;
       flex-shrink: 0;
       display: flex;
       align-items: center;
       gap: 4px;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 800;
       color: #fff;
-      background: rgba(15, 32, 92, 0.9);
-      border: 1px solid rgba(38, 169, 210, 0.45);
+      background: rgba(10, 22, 68, 0.94);
+      border: 1px solid rgba(38, 169, 210, 0.55);
       border-radius: 6px;
-      padding: 1px 5px;
+      padding: 1px 6px;
       z-index: 3;
       white-space: nowrap;
       overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .top3-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .top3-pill {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 8px;
+      background: rgba(9, 19, 58, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      font-size: 11px;
+      font-weight: 800;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .top3-pill.rank-1 {
+      border-color: var(--gold);
+      background: linear-gradient(90deg, rgba(245, 195, 66, 0.25), rgba(9, 19, 58, 0.9));
+      color: #ffe89e;
+    }
+    .top3-pill.rank-2 { border-color: #b0bec5; }
+    .top3-pill.rank-3 { border-color: #cd7f32; }
+    @keyframes finalePulse {
+      0%, 100% { box-shadow: 0 0 0 2px rgba(245, 195, 66, 0.85), 0 0 18px rgba(255, 152, 0, 0.45); }
+      50% { box-shadow: 0 0 0 3px rgba(255, 82, 82, 0.95), 0 0 28px rgba(255, 82, 82, 0.65); }
+    }
+    .track-board.turbo-finale {
+      animation: finalePulse 0.7s ease-in-out infinite;
+    }
+    #timerBadge.turbo-timer {
+      background: #e53935 !important;
+      color: #fff !important;
+      animation: finalePulse 0.7s ease-in-out infinite;
+    }
+    #fwCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 49;
+    }
+    .mvp-badge {
+      display: inline-block;
+      margin-top: 8px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(245, 195, 66, 0.2);
+      border: 1px solid var(--gold);
+      color: #ffe89e;
+      font-size: 13px;
+      font-weight: 800;
     }
     .lane-flag { font-size: 13px; }
     .lane-road {
@@ -440,6 +503,12 @@
       <span id="goalText">0 / 1000</span>
     </div>
 
+    <div class="top3-strip" id="top3Strip">
+      <div class="top3-pill rank-1" id="top3_0"><span>🥇 --</span><span>0%</span></div>
+      <div class="top3-pill rank-2" id="top3_1"><span>🥈 --</span><span>0%</span></div>
+      <div class="top3-pill rank-3" id="top3_2"><span>🥉 --</span><span>0%</span></div>
+    </div>
+
     <div class="track-board" id="trackBoard">
       <!-- START & FINISH are built into the 5 track backgrounds -->
     </div>
@@ -451,10 +520,12 @@
   <div class="toast show" id="soundUnlockHint" style="top:auto;bottom:16px;cursor:pointer;pointer-events:auto;">🔊 المس الشاشة مرة واحدة لتفعيل الصوت</div>
   <div class="media-stage hidden" id="mediaStage"></div>
 
+  <canvas id="fwCanvas" class="hidden"></canvas>
   <div class="overlay hidden" id="podiumOverlay">
     <div class="card podium-card">
       <h2 style="margin:0;color:var(--gold);">🏆 نهاية الجولة!</h2>
-      <div id="winnerBanner" style="font-size:22px;font-weight:900;margin-top:8px;"></div>
+      <div id="winnerBanner" style="font-size:26px;font-weight:900;margin-top:8px;"></div>
+      <div id="mvpBanner" class="mvp-badge hidden"></div>
       <div class="podium-list" id="podiumList"></div>
       <div class="muted" id="nextRoundHint">جولة جديدة قريباً...</div>
     </div>
@@ -508,11 +579,12 @@
               <button class="btn btn-green" id="startRaceBtn">▶️ ابدأ السباق</button>
               <button class="btn btn-gold" id="pauseRaceBtn">⏸️ إيقاف مؤقت</button>
             </div>
-            <div class="grid-3">
+            <div class="grid-3" style="margin-bottom:6px;">
               <button class="btn btn-cyan btn-sm" id="boostAllBtn">🚀 تعزيز الكل</button>
               <button class="btn btn-sm" id="nextRoundBtn">⏭️ جولة تالية</button>
               <button class="btn btn-danger btn-sm" id="resetRaceBtn">🔄 تصفير</button>
             </div>
+            <button class="btn btn-danger btn-sm" style="width:100%;opacity:0.9;" id="resetAllBtn">🧹 تصفير شامل والعودة إلى الجولة #1</button>
           </div>
 
           <div class="card">
@@ -729,6 +801,107 @@
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+    }
+
+    
+    // Live Top 3 Strip
+    function updateTop3() {
+      if (!appState || !appState.countries || !appState.activeCountries) return;
+      const medals = ['🥇', '🥈', '🥉'];
+      const ranked = appState.activeCountries
+        .map((code) => ({
+          code,
+          c: appState.countries.find((x) => x.code === code),
+          pct: Number(appState.progress?.[code] || 0),
+        }))
+        .sort((a, b) => b.pct - a.pct);
+      for (let i = 0; i < 3; i++) {
+        const el = document.getElementById(`top3_${i}`);
+        if (!el) continue;
+        const item = ranked[i];
+        if (!item || !item.c) {
+          el.innerHTML = `<span>${medals[i]} --</span><span>0%</span>`;
+        } else {
+          el.innerHTML = `<span>${medals[i]} ${escapeHtml(item.c.flag)} ${escapeHtml(item.c.name)}</span><span>${Math.round(item.pct)}%</span>`;
+        }
+      }
+    }
+
+    // Turbo Finale visual indicator
+    function updateTurboVisual(remSec, mode) {
+      const active = mode === 'running' && remSec <= 8 && remSec > 0;
+      document.getElementById('trackBoard')?.classList.toggle('turbo-finale', active);
+      document.getElementById('timerBadge')?.classList.toggle('turbo-timer', active);
+    }
+
+    // Lightweight Canvas Fireworks (no external libs)
+    let fwRaf = null;
+    let fwParticles = [];
+    let fwTimer = null;
+    function spawnBurst(w, h) {
+      const cx = w * (0.2 + Math.random() * 0.6);
+      const cy = h * (0.15 + Math.random() * 0.45);
+      const colors = ['#f5c342', '#26a9d2', '#48a828', '#ff5252', '#ffffff', '#ff9800'];
+      const color = colors[Math.floor(Math.random() * colors.length)];
+      for (let i = 0; i < 28; i++) {
+        const ang = (Math.PI * 2 * i) / 28 + Math.random() * 0.2;
+        const spd = 2.2 + Math.random() * 4.2;
+        fwParticles.push({
+          x: cx,
+          y: cy,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          life: 1,
+          color,
+          size: 2 + Math.random() * 2.5,
+        });
+      }
+    }
+    function startFireworks() {
+      const canvas = document.getElementById('fwCanvas');
+      if (!canvas) return;
+      canvas.classList.remove('hidden');
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      const ctx = canvas.getContext('2d');
+      fwParticles = [];
+      spawnBurst(canvas.width, canvas.height);
+      clearInterval(fwTimer);
+      fwTimer = setInterval(() => spawnBurst(canvas.width, canvas.height), 650);
+      function tick() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        fwParticles = fwParticles.filter((p) => p.life > 0.04);
+        for (const p of fwParticles) {
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vy += 0.09;
+          p.life -= 0.018;
+          ctx.globalAlpha = Math.max(0, p.life);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        fwRaf = requestAnimationFrame(tick);
+      }
+      if (fwRaf) cancelAnimationFrame(fwRaf);
+      fwRaf = requestAnimationFrame(tick);
+    }
+    function stopFireworks() {
+      clearInterval(fwTimer);
+      fwTimer = null;
+      if (fwRaf) {
+        cancelAnimationFrame(fwRaf);
+        fwRaf = null;
+      }
+      fwParticles = [];
+      const canvas = document.getElementById('fwCanvas');
+      if (canvas) {
+        canvas.classList.add('hidden');
+        const ctx = canvas.getContext('2d');
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
     }
 
     function formatMMSS(sec) {
@@ -988,21 +1161,35 @@
         for (const ref of Object.values(laneEls)) ref.combo?.classList.add('hidden');
       }
 
+      updateTop3();
+      updateTurboVisual(s.durationSec - s.elapsedSec, s.mode);
+
       const podiumEl = document.getElementById('podiumOverlay');
+      const mvpEl = document.getElementById('mvpBanner');
       if (s.mode === 'finished' && s.lastWinner) {
+        const wasHidden = podiumEl.classList.contains('hidden');
         podiumEl.classList.remove('hidden');
         document.getElementById('winnerBanner').textContent = `${s.lastWinner.flag} ${s.lastWinner.name}`;
+        if (s.lastWinner.topSupporter?.name) {
+          mvpEl.textContent = `⭐ أقوى داعم: ${s.lastWinner.topSupporter.name}`;
+          mvpEl.classList.remove('hidden');
+        } else {
+          mvpEl.classList.add('hidden');
+        }
         document.getElementById('podiumList').innerHTML = (s.podium || []).map((p, i) => `
           <div class="podium-row">
             <span>#${i + 1} ${escapeHtml(p.country?.flag || '')} ${escapeHtml(p.country?.name || p.code)}</span>
             <span style="color:var(--gold);">${Math.round(p.progress)}%${p.topSupporter ? ' · ' + escapeHtml(p.topSupporter.name) : ''}</span>
           </div>
         `).join('');
-        document.getElementById('nextRoundHint').textContent = s.autoRestartEnabled
+        const tiktokLive = s.tiktok?.status === 'connected';
+        document.getElementById('nextRoundHint').textContent = (s.autoRestartEnabled && tiktokLive)
           ? `جولة جديدة تلقائياً خلال ${s.autoRestartSec} ثوانٍ...`
-          : 'افتح لوحة التحكم واضغط "ابدأ السباق" لجولة جديدة';
+          : (s.autoRestartEnabled ? 'بانتظار فتح بث تيك توك المباشر للجولة التالية' : 'افتح لوحة التحكم واضغط "ابدأ السباق" لجولة جديدة');
+        if (wasHidden) startFireworks();
       } else {
         podiumEl.classList.add('hidden');
+        stopFireworks();
       }
 
       // Sync Drawer Controls
@@ -1049,13 +1236,17 @@
         }
       });
       socket.on('state:sync', renderState);
-      socket.on('race:tick', ({ elapsedSec, durationSec }) => {
-        document.getElementById('timerBadge').textContent = formatMMSS(durationSec - elapsedSec);
+      socket.on('race:tick', ({ elapsedSec, durationSec, mode }) => {
+        const rem = durationSec - elapsedSec;
+        document.getElementById('timerBadge').textContent = formatMMSS(rem);
+        updateTurboVisual(rem, mode || 'running');
       });
       socket.on('race:boost', ({ code, progress, combo, hotTicker }) => {
         if (hotTicker) document.getElementById('hotTicker').textContent = hotTicker;
         const ref = laneEls[code];
         if (!ref) return;
+        if (appState?.progress) appState.progress[code] = progress;
+        updateTop3();
         ref.car.style.left = `${Math.max(0, Math.min(94, progress * 0.94))}%`;
         ref.car.classList.add('boosting');
         ref.lane.classList.toggle('near-finish', progress >= 80);
@@ -1308,6 +1499,9 @@
     document.getElementById('nextRoundBtn').addEventListener('click', () => socket?.emit('race:reset', true));
     document.getElementById('resetRaceBtn').addEventListener('click', () => {
       if (confirm('هل تريد تصفير السباق الحالي؟')) socket?.emit('race:reset', false);
+    });
+    document.getElementById('resetAllBtn').addEventListener('click', () => {
+      if (confirm('تصفير شامل للبطولة والإحصائيات والعودة إلى الجولة #1؟')) socket?.emit('race:resetAll');
     });
 
     // Race settings
