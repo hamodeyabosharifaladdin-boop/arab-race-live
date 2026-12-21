@@ -1812,14 +1812,14 @@
       return tex;
     }
 
-    function makeLaneLabelSprite(flag, name) {
+    function makeLaneLabelDecal(flag, name) {
       const THREE = window.THREE;
       const cv = document.createElement('canvas');
       cv.width = 256;
       cv.height = 56;
       const ctx = cv.getContext('2d');
-      ctx.fillStyle = 'rgba(10, 22, 68, 0.94)';
-      ctx.strokeStyle = 'rgba(79, 209, 255, 0.9)';
+      ctx.fillStyle = 'rgba(10, 22, 68, 0.95)';
+      ctx.strokeStyle = 'rgba(79, 209, 255, 0.92)';
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.roundRect(4, 6, 248, 44, 12);
@@ -1831,10 +1831,11 @@
       ctx.fillStyle = '#ffffff';
       ctx.fillText(`${flag} ${name}`, 128, 29);
       const tex = new THREE.CanvasTexture(cv);
-      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
-      const sp = new THREE.Sprite(mat);
-      sp.scale.set(4.1, 0.9, 1);
-      return sp;
+      const geo = new THREE.PlaneGeometry(4.0, 0.88);
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      return mesh;
     }
 
     function getThemeColors3D(theme) {
@@ -1993,8 +1994,8 @@
           div.position.set(-LABEL_PAD / 2, 0.02, z - laneW / 2);
           threeScene.add(div);
         }
-        const label = makeLaneLabelSprite(c.flag, c.name);
-        label.position.set(-TRACK_LEN / 2 - 2.65, 0.38, z);
+        const label = makeLaneLabelDecal(c.flag, c.name);
+        label.position.set(-TRACK_LEN / 2 - 2.65, 0.032, z);
         threeScene.add(label);
 
         const car = createKenneyStyleCar(c.color);
