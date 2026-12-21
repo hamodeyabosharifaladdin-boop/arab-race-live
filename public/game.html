@@ -482,6 +482,40 @@
     #ctrlToggleBtn.subtle {
       opacity: 0.35;
     }
+
+    #threeStage {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      border: 2px solid rgba(245, 195, 66, 0.8);
+      border-radius: 12px;
+      overflow: hidden;
+      background: linear-gradient(180deg, #0b1638 0%, #19306e 55%, #1e2d3b 100%);
+    }
+    #threeStage canvas {
+      display: block;
+      width: 100% !important;
+      height: 100% !important;
+    }
+    .view3d-hud {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      z-index: 5;
+      display: flex;
+      gap: 6px;
+      pointer-events: auto;
+    }
+    .view3d-chip {
+      background: rgba(8, 17, 50, 0.82);
+      border: 1px solid rgba(245, 195, 66, 0.65);
+      color: #ffe89e;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 4px 8px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -493,6 +527,7 @@
         <span class="badge" id="timerBadge">00:30</span>
         <span class="badge badge-off" id="connBadge">جاري الفحص...</span>
         <button class="btn btn-sm btn-gold" id="ctrlToggleBtn" title="لوحة التحكم">⚙️</button>
+        <button class="btn btn-sm" id="toggle3dBtn" title="تبديل عرض 3D / 2D" style="background:#8e24aa;color:#fff;font-weight:900;">3D</button>
         <button class="btn btn-sm btn-cyan" id="fsBtn" title="ملء الشاشة">⛶</button>
       </div>
     </div>
@@ -511,6 +546,12 @@
 
     <div class="track-board" id="trackBoard">
       <!-- START & FINISH are built into the 5 track backgrounds -->
+    </div>
+
+    <div id="threeStage" class="hidden">
+      <div class="view3d-hud">
+        <button class="view3d-chip" id="camToggleBtn">🎥 زاوية الكاميرا</button>
+      </div>
     </div>
 
     <div class="ticker" id="hotTicker">بانتظار بداية السباق... اكتب اسم دولتك في التعليقات!</div>
@@ -1257,6 +1298,7 @@
           ref.combo.classList.add('hidden');
         }
         playBeep(500 + combo * 90, 0.06, 'sine');
+        if (threeCars[code]?.mesh?.userData) threeCars[code].mesh.userData.boostUntil = Date.now() + 700;
         setTimeout(() => ref.car.classList.remove('boosting'), 450);
       });
       socket.on('live:welcome', ({ text }) => {
@@ -1717,6 +1759,268 @@
     document.getElementById('fsBtn').addEventListener('click', () => {
       if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
       else document.exitFullscreen?.().catch(() => {});
+    });
+
+
+    // -----------------------------------------------------------------------
+    // Kenney-style Low-Poly 3D Mode (Three.js, lazy-loaded on toggle)
+    // -----------------------------------------------------------------------
+    let is3DMode = false;
+    let threeLoaded = false;
+    let threeLoading = false;
+    let threeScene = null;
+    let threeCamera = null;
+    let threeRenderer = null;
+    let threeRaf = null;
+    let threeCars = {};
+    let camPreset = 0; // 0 = Broadcast Isometric, 1 = Chase Leader, 2 = Top-Down
+
+    function loadThreeScript() {
+      if (window.THREE) { threeLoaded = true; return Promise.resolve(true); }
+      if (threeLoading) return new Promise((resolve) => {
+        const iv = setInterval(() => {
+          if (window.THREE) { clearInterval(iv); resolve(true); }
+        }, 120);
+      });
+      threeLoading = true;
+      return new Promise((resolve) => {
+        const sc = document.createElement('script');
+        sc.src = 'https://unpkg.com/three@0.160.0/build/three.min.js';
+        sc.onload = () => { threeLoaded = true; threeLoading = false; resolve(true); };
+        sc.onerror = () => { threeLoading = false; resolve(false); };
+        document.head.appendChild(sc);
+      });
+    }
+
+    // Build a Kenney Car Kit inspired low-poly 3D car (body + cabin + windows + 4 wheels + headlights)
+    function createKenneyStyleCar(hexColor) {
+      const THREE = window.THREE;
+      const g = new THREE.Group();
+      const bodyMat = new THREE.MeshStandardMaterial({ color: hexColor || '#e53935', roughness: 0.35, metalness: 0.25 });
+      const darkMat = new THREE.MeshStandardMaterial({ color: '#1b2029', roughness: 0.7 });
+      const glassMat = new THREE.MeshStandardMaterial({ color: '#b3e5fc', roughness: 0.1, metalness: 0.6 });
+      const lightMat = new THREE.MeshBasicMaterial({ color: '#fff59d' });
+      const tailMat = new THREE.MeshBasicMaterial({ color: '#ff5252' });
+      const flameMat = new THREE.MeshBasicMaterial({ color: '#ff9800', transparent: true, opacity: 0.0 });
+
+      // Lower chassis
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.36, 0.78), bodyMat);
+      chassis.position.y = 0.28;
+      chassis.castShadow = true;
+      g.add(chassis);
+
+      // Cabin
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.32, 0.68), bodyMat);
+      cabin.position.set(-0.08, 0.58, 0);
+      cabin.castShadow = true;
+      g.add(cabin);
+
+      // Windshield / Glass band
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.2, 0.69), glassMat);
+      glass.position.set(-0.08, 0.56, 0);
+      g.add(glass);
+
+      // 4 Wheels
+      const wheelGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.14, 12);
+      wheelGeo.rotateX(Math.PI / 2);
+      const wheelOffsets = [
+        [0.48, 0.18, 0.4],
+        [0.48, 0.18, -0.4],
+        [-0.48, 0.18, 0.4],
+        [-0.48, 0.18, -0.4],
+      ];
+      for (const [wx, wy, wz] of wheelOffsets) {
+        const w = new THREE.Mesh(wheelGeo, darkMat);
+        w.position.set(wx, wy, wz);
+        g.add(w);
+      }
+
+      // Headlights & Taillights
+      const hl1 = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.1, 0.16), lightMat);
+      hl1.position.set(0.78, 0.3, 0.23);
+      const hl2 = hl1.clone(); hl2.position.z = -0.23;
+      g.add(hl1, hl2);
+
+      const tl1 = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.1, 0.18), tailMat);
+      tl1.position.set(-0.78, 0.3, 0.22);
+      const tl2 = tl1.clone(); tl2.position.z = -0.22;
+      g.add(tl1, tl2);
+
+      // Turbo exhaust flame
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.85, 8), flameMat);
+      flame.rotation.z = Math.PI / 2;
+      flame.position.set(-1.18, 0.28, 0);
+      flame.name = 'turboFlame';
+      g.add(flame);
+
+      g.userData.flameMat = flameMat;
+      g.userData.boostUntil = 0;
+      return g;
+    }
+
+    function buildThreeScene() {
+      const THREE = window.THREE;
+      const stage = document.getElementById('threeStage');
+      const w = Math.max(300, stage.clientWidth);
+      const h = Math.max(240, stage.clientHeight);
+
+      threeScene = new THREE.Scene();
+      threeScene.background = new THREE.Color('#0c1a40');
+      threeScene.fog = new THREE.Fog('#0c1a40', 38, 85);
+
+      threeCamera = new THREE.PerspectiveCamera(44, w / h, 0.1, 140);
+      threeCamera.position.set(0, 22, 27);
+      threeCamera.lookAt(0, 0, 0);
+
+      threeRenderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      threeRenderer.setSize(w, h);
+      threeRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      threeRenderer.shadowMap.enabled = false; // keep 60fps silky on iPad 9
+      stage.appendChild(threeRenderer.domElement);
+
+      // Lighting
+      const amb = new THREE.AmbientLight('#ffffff', 0.85);
+      const sun = new THREE.DirectionalLight('#fff3cd', 1.15);
+      sun.position.set(16, 30, 18);
+      threeScene.add(amb, sun);
+
+      // Track floor
+      const TRACK_LEN = 32;
+      const activeList = appState?.countries?.filter((c) => appState.activeCountries.includes(c.code)) || [];
+      const count = Math.max(1, activeList.length);
+      const laneW = 1.15;
+      const totalW = count * laneW;
+
+      const road = new THREE.Mesh(
+        new THREE.BoxGeometry(TRACK_LEN + 4, 0.3, totalW + 1.2),
+        new THREE.MeshStandardMaterial({ color: '#263238', roughness: 0.9 })
+      );
+      road.position.y = -0.15;
+      threeScene.add(road);
+
+      // Side curbs
+      const curbMat = new THREE.MeshStandardMaterial({ color: '#f5c342', roughness: 0.5 });
+      const curbTop = new THREE.Mesh(new THREE.BoxGeometry(TRACK_LEN + 4.4, 0.38, 0.35), curbMat);
+      curbTop.position.set(0, 0.04, -totalW / 2 - 0.5);
+      const curbBot = curbTop.clone();
+      curbBot.position.z = totalW / 2 + 0.5;
+      threeScene.add(curbTop, curbBot);
+
+      // START & FINISH lines
+      const startLine = new THREE.Mesh(
+        new THREE.BoxGeometry(0.45, 0.05, totalW),
+        new THREE.MeshBasicMaterial({ color: '#4caf50' })
+      );
+      startLine.position.set(-TRACK_LEN / 2, 0.03, 0);
+      const finishLine = new THREE.Mesh(
+        new THREE.BoxGeometry(0.65, 0.06, totalW),
+        new THREE.MeshBasicMaterial({ color: '#f5c342' })
+      );
+      finishLine.position.set(TRACK_LEN / 2, 0.03, 0);
+      threeScene.add(startLine, finishLine);
+
+      // Lane dividers + Cars
+      threeCars = {};
+      const divMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.25 });
+      activeList.forEach((c, idx) => {
+        const z = -totalW / 2 + laneW * idx + laneW / 2;
+        if (idx > 0) {
+          const div = new THREE.Mesh(new THREE.BoxGeometry(TRACK_LEN, 0.02, 0.06), divMat);
+          div.position.set(0, 0.02, z - laneW / 2);
+          threeScene.add(div);
+        }
+        const car = createKenneyStyleCar(c.color);
+        car.scale.setScalar(0.62);
+        car.position.set(-TRACK_LEN / 2, 0, z);
+        threeScene.add(car);
+        threeCars[c.code] = { mesh: car, targetX: -TRACK_LEN / 2, baseZ: z };
+      });
+
+      function onResize() {
+        if (!threeRenderer || !threeCamera || !is3DMode) return;
+        const rw = Math.max(300, stage.clientWidth);
+        const rh = Math.max(240, stage.clientHeight);
+        threeCamera.aspect = rw / rh;
+        threeCamera.updateProjectionMatrix();
+        threeRenderer.setSize(rw, rh);
+      }
+      window.addEventListener('resize', onResize);
+
+      function animate() {
+        if (!is3DMode) return;
+        threeRaf = requestAnimationFrame(animate);
+        const now = Date.now();
+        let leadX = -TRACK_LEN / 2;
+        let leadZ = 0;
+
+        for (const [code, obj] of Object.entries(threeCars)) {
+          const pct = Math.max(0, Math.min(100, Number(appState?.progress?.[code] || 0)));
+          obj.targetX = -TRACK_LEN / 2 + (pct / 100) * TRACK_LEN;
+          obj.mesh.position.x += (obj.targetX - obj.mesh.position.x) * 0.14;
+          obj.mesh.position.y = Math.sin(now * 0.012 + obj.baseZ) * 0.025;
+          if (obj.mesh.position.x > leadX) {
+            leadX = obj.mesh.position.x;
+            leadZ = obj.baseZ;
+          }
+          const fm = obj.mesh.userData.flameMat;
+          if (fm) {
+            const boosting = now < (obj.mesh.userData.boostUntil || 0);
+            fm.opacity = boosting ? 0.92 : 0.0;
+          }
+        }
+
+        if (camPreset === 0) {
+          threeCamera.position.lerp(new THREE.Vector3(0, 21, 26), 0.06);
+          threeCamera.lookAt(0, 0, 0);
+        } else if (camPreset === 1) {
+          threeCamera.position.lerp(new THREE.Vector3(leadX - 7.5, 5.2, leadZ + 5.5), 0.07);
+          threeCamera.lookAt(leadX + 2.5, 0.4, leadZ);
+        } else {
+          threeCamera.position.lerp(new THREE.Vector3(0, 32, 0.1), 0.08);
+          threeCamera.lookAt(0, 0, 0);
+        }
+
+        threeRenderer.render(threeScene, threeCamera);
+      }
+      animate();
+    }
+
+    async function set3DMode(enabled) {
+      is3DMode = Boolean(enabled);
+      const btn = document.getElementById('toggle3dBtn');
+      const board2d = document.getElementById('trackBoard');
+      const stage3d = document.getElementById('threeStage');
+      if (!is3DMode) {
+        if (threeRaf) { cancelAnimationFrame(threeRaf); threeRaf = null; }
+        stage3d.classList.add('hidden');
+        board2d.classList.remove('hidden');
+        btn.textContent = '3D';
+        return;
+      }
+      btn.textContent = '...';
+      const ok = await loadThreeScript();
+      if (!ok) {
+        is3DMode = false;
+        btn.textContent = '3D';
+        showToast('تعذر تحميل محرك 3D — تحقق من الإنترنت');
+        return;
+      }
+      board2d.classList.add('hidden');
+      stage3d.classList.remove('hidden');
+      btn.textContent = '2D';
+      if (threeRenderer) {
+        try { threeRenderer.dispose(); } catch (_) {}
+        stage3d.querySelectorAll('canvas').forEach((c) => c.remove());
+        threeRenderer = null;
+      }
+      buildThreeScene();
+    }
+
+    document.getElementById('toggle3dBtn').addEventListener('click', () => set3DMode(!is3DMode));
+    document.getElementById('camToggleBtn').addEventListener('click', () => {
+      camPreset = (camPreset + 1) % 3;
+      const names = ['زاوية البث', 'تتبع المتصدر', 'من الأعلى'];
+      document.getElementById('camToggleBtn').textContent = `🎥 ${names[camPreset]}`;
     });
 
     // Start live connection immediately
