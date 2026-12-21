@@ -603,6 +603,105 @@
       color: #fff3c4 !important;
       border-radius: 10px !important;
     }
+
+    /* === @nes8bitclassicretropixel Interactive Theme === */
+    body.theme-nes8bit .topbar,
+    body.theme-nes8bit .goal-wrap,
+    body.theme-nes8bit .top3-pill,
+    body.theme-nes8bit .ticker,
+    body.theme-nes8bit .podium-card,
+    body.theme-nes8bit .btn {
+      border-radius: 0 !important;
+      box-shadow: 3px 3px 0 #000000 !important;
+      font-family: 'Courier New', monospace !important;
+      letter-spacing: 0.4px;
+    }
+    body.theme-nes8bit .topbar {
+      background: #6155c7 !important;
+      border: 3px solid #ffffff !important;
+    }
+    body.theme-nes8bit .goal-wrap,
+    body.theme-nes8bit .top3-pill,
+    body.theme-nes8bit .ticker {
+      background: #000000 !important;
+      border: 2px solid #ffffff !important;
+      color: #ffffff !important;
+    }
+    body.theme-nes8bit .top3-pill.rank-1 {
+      background: #008000 !important;
+      border-color: #ffffff !important;
+    }
+    body.theme-nes8bit .goal-fill {
+      background: #008000 !important;
+      box-shadow: none !important;
+    }
+    body.theme-nes8bit .track-board {
+      border-radius: 0 !important;
+      border: 4px solid #ffffff !important;
+      box-shadow: 0 0 0 4px #000000 !important;
+      image-rendering: pixelated;
+    }
+    body.theme-nes8bit .track-board::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: repeating-linear-gradient(
+        0deg,
+        rgba(0, 0, 0, 0.14) 0px,
+        rgba(0, 0, 0, 0.14) 2px,
+        transparent 2px,
+        transparent 4px
+      );
+      z-index: 6;
+    }
+    body.theme-nes8bit .car-sprite,
+    body.theme-nes8bit .car-body,
+    body.theme-nes8bit .lane-label {
+      border-radius: 0 !important;
+      image-rendering: pixelated;
+    }
+    #nesToggleBtn {
+      background: #6155c7;
+      color: #ffffff;
+      border: 1.5px solid #ffffff;
+      font-weight: 900;
+    }
+    #nesToggleBtn.active {
+      background: #008000;
+      color: #ffffff;
+      box-shadow: 2px 2px 0 #000000;
+    }
+
+    /* Interactive Boost Spark Particles & Combo Micro-Shake */
+    @keyframes sparkPop {
+      0% { transform: translate(0, 0) scale(1); opacity: 1; }
+      100% { transform: translate(var(--sx, -24px), var(--sy, -10px)) scale(0.2); opacity: 0; }
+    }
+    .boost-spark {
+      position: fixed;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      pointer-events: none;
+      z-index: 999;
+      animation: sparkPop 0.42s ease-out forwards;
+    }
+    body.theme-nes8bit .boost-spark {
+      border-radius: 0;
+      width: 7px;
+      height: 7px;
+      box-shadow: 1px 1px 0 #000000;
+    }
+    @keyframes boardShake {
+      0%, 100% { transform: translate(0, 0); }
+      25% { transform: translate(-2px, 1px); }
+      50% { transform: translate(2px, -1px); }
+      75% { transform: translate(-1px, -1px); }
+    }
+    .track-board.fx-shake {
+      animation: boardShake 0.18s linear;
+    }
   </style>
 </head>
 <body>
@@ -615,6 +714,7 @@
         <span class="badge badge-off" id="connBadge">جاري الفحص...</span>
         <button class="btn btn-sm btn-gold" id="ctrlToggleBtn" title="لوحة التحكم">⚙️</button>
         <button class="btn btn-sm" id="envCycleBtn" title="تبديل البيئة والخلفية يدوياً">🏟️ الملعب</button>
+        <button class="btn btn-sm" id="nesToggleBtn" title="تفعيل/إيقاف ثيم 8-Bit البيكسل">🕹️ 8-Bit</button>
         <button class="btn btn-sm" id="toggle3dBtn" title="تبديل عرض 3D / 2D" style="background:#8e24aa;color:#fff;font-weight:900;">3D</button>
         <button class="btn btn-sm btn-cyan" id="fsBtn" title="ملء الشاشة">⛶</button>
       </div>
@@ -1545,7 +1645,10 @@
         } else {
           ref.combo.classList.add('hidden');
         }
-        playBeep(500 + combo * 90, 0.06, 'sine');
+        const isNes = document.body.classList.contains('theme-nes8bit');
+        playBeep(500 + combo * 90, 0.06, isNes ? 'square' : 'sine');
+        if (typeof spawnBoostSparks === 'function') spawnBoostSparks(ref.car, isNes);
+        if (combo >= 3 && typeof microShakeBoard === 'function') microShakeBoard();
         if (threeCars[code]?.mesh?.userData) threeCars[code].mesh.userData.boostUntil = Date.now() + 700;
         setTimeout(() => ref.car.classList.remove('boosting'), 450);
         if (themeSwitchMode === 'comment' && Date.now() - lastAutoSwitchAt > 12000) {
@@ -3066,6 +3169,52 @@
       });
     }
     applyThemeSwitchMode(themeSwitchMode);
+
+
+    function spawnBoostSparks(el, isNes) {
+      if (!el || typeof el.getBoundingClientRect !== 'function') return;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      const colors = isNes
+        ? ['#ffffff', '#008000', '#6155c7', '#f5c342']
+        : ['#f5c342', '#26a9d2', '#ff9800', '#ffffff'];
+      for (let i = 0; i < 6; i++) {
+        const sp = document.createElement('span');
+        sp.className = 'boost-spark';
+        sp.style.left = `${r.left + 4}px`;
+        sp.style.top = `${r.top + r.height / 2}px`;
+        sp.style.background = colors[i % colors.length];
+        sp.style.setProperty('--sx', `${-16 - Math.random() * 26}px`);
+        sp.style.setProperty('--sy', `${(Math.random() - 0.5) * 24}px`);
+        document.body.appendChild(sp);
+        setTimeout(() => sp.remove(), 440);
+      }
+    }
+
+    function microShakeBoard() {
+      const b = document.getElementById('trackBoard');
+      if (!b) return;
+      b.classList.remove('fx-shake');
+      void b.offsetWidth;
+      b.classList.add('fx-shake');
+    }
+
+    function setNesTheme(enabled) {
+      const on = Boolean(enabled);
+      document.body.classList.toggle('theme-nes8bit', on);
+      const btn = document.getElementById('nesToggleBtn');
+      if (btn) btn.classList.toggle('active', on);
+      try { localStorage.setItem('arab_race_nes_mode', on ? '1' : '0'); } catch (_) {}
+    }
+
+    document.getElementById('nesToggleBtn')?.addEventListener('click', () => {
+      const next = !document.body.classList.contains('theme-nes8bit');
+      setNesTheme(next);
+      showToast(next ? '🕹️ تم تفعيل ثيم 8-Bit والمؤثرات' : 'تم العودة إلى واجهة لوحة البث');
+    });
+    try {
+      if (localStorage.getItem('arab_race_nes_mode') === '1') setNesTheme(true);
+    } catch (_) {}
 
     // Start live connection immediately
     connectSocket();
