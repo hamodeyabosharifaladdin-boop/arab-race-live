@@ -678,11 +678,14 @@ function finishRace(forcedWinnerCode = null) {
   triggerRelayMediaByEvent('win');
   emitState();
 
-  if (state.autoRestartEnabled && !state.killSwitch) {
+  if (state.autoRestartEnabled && !state.killSwitch && isTikTokClientAlive()) {
     autoRestartTimer = setTimeout(() => {
+      if (!isTikTokClientAlive() || state.killSwitch) return;
       resetRace(true);
       startRace();
     }, Math.max(3, state.autoRestartSec) * 1000);
+  } else if (state.autoRestartEnabled && !isTikTokClientAlive()) {
+    state.hotTicker = 'بانتظار فتح بث تيك توك المباشر لبدء الجولة التالية تلقائياً...';
   }
 }
 
@@ -738,6 +741,31 @@ function resetRace(nextRound = false) {
   state.podium = [];
   if (nextRound) state.roundNumber += 1;
   state.hotTicker = `جاهزون للجولة #${state.roundNumber}!`;
+  emitState();
+}
+
+function resetFullSession() {
+  stopTimers();
+  const fresh = makeInitialProgress();
+  state.progress = fresh.progress;
+  state.boosts = fresh.boosts;
+  state.points = fresh.points;
+  state.topSupporters = fresh.topSupporters;
+  state.combos = Object.create(null);
+  state.supporters = Object.create(null);
+  state.userTeams = Object.create(null);
+  state.userLastCommentAt = Object.create(null);
+  state.championship = {};
+  state.sessionArchive = [];
+  state.stats = { totalComments: 0, totalLikes: 0, totalGifts: 0, totalCoins: 0, totalJoins: 0 };
+  state.elapsedSec = 0;
+  state.roundNumber = 1;
+  state.mode = 'idle';
+  state.lastWinner = null;
+  state.podium = [];
+  state.goal.current = 0;
+  state.hotTicker = 'تم التصفير الكامل — جاهزون للجولة #1!';
+  pushLog('system', 'تم تصفير الجلسة والعودة إلى الجولة #1');
   emitState();
 }
 
@@ -816,6 +844,28 @@ function handleIncomingGift(name, giftName, coins = 1) {
   io.emit('live:gift', { name: safeName, giftName: safeGift, coins: safeCoins, code: team, countryName: cObj?.name });
   triggerRelayMediaByEvent('gift');
   advanceCountry(team, boostPower, safeName, 'gift', safeCoins);
+}
+
+function translateTikTokError(raw) {
+  const msg = String(raw || '').trim();
+  const low = msg.toLowerCase();
+  if (!msg) return 'البث مغلق حالياً أو تعذّر الوصول للحساب';
+  if (low.includes("isn't online") || low.includes('not online') || low.includes('live has ended')) {
+    return 'الحساب غير فاتح بثاً مباشراً الآن';
+  }
+  if (low.includes('timeout') || low.includes('انتهت مهلة')) {
+    return 'انتهت مهلة الاتصال بتيك توك — جاري إعادة المحاولة';
+  }
+  if (low.includes('rate limit') || low.includes('429')) {
+    return 'تجاوز حد الطلبات مؤقتاً — انتظر قليلاً';
+  }
+  if (low.includes('401') || low.includes('403') || low.includes('invalid api key') || low.includes('signapi')) {
+    return 'تحقق من مفتاح EULER_API_KEY على Railway';
+  }
+  if (low.includes('enotfound') || low.includes('network') || low.includes('econnreset')) {
+    return 'مشكلة مؤقتة في الشبكة — جاري إعادة المحاولة';
+  }
+  return msg.slice(0, 220);
 }
 
 async function connectTikTok(rawUsername, forceReconnect = false) {
@@ -918,7 +968,7 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
     tiktokClient = null;
     state.tiktok.status = 'error';
     // 2.x errors can be long composite messages (one line per source) — keep the panel readable
-    state.tiktok.lastError = String(err?.message || 'البث مغلق حالياً أو تعذّر الوصول للحساب').slice(0, 300);
+    state.tiktok.lastError = translateTikTokError(err?.message);
     console.warn('[TikTok] connect failed:', err?.message || err);
     state.tiktok.lastCheckedAt = nowTimeStr();
     pushLog('system', `تعذر الاتصال بـ @${username}: ${state.tiktok.lastError}`);
@@ -931,6 +981,10 @@ function disconnectTikTok() {
   tiktokClient = null;
   if (oldClient) {
     try { oldClient.disconnect(); } catch (_) {}
+  }
+  if (autoRestartTimer) {
+    clearTimeout(autoRestartTimer);
+    autoRestartTimer = null;
   }
   state.tiktok.status = 'disconnected';
 }
@@ -1221,6 +1275,15 @@ io.on('connection', (socket) => {
 
   socket.on('race:start', requireController(() => startRace()));
   socket.on('race:pause', requireController(() => pauseRace()));
+  socket.on('race:resetAll', requireController(() => {
+    if (state.permissions.resetAll === 'deny') {
+      pushAudit('المالك', 'محاولة التصفير الكامل للجولة #1 (مرفوضة حسب الصلاحيات)', 'denied');
+      socket.emit('action:denied', { error: 'صلاحية التصفير الكامل مضبوطة على (رفض) من تبويب الأمان' });
+      return;
+    }
+    resetFullSession();
+    pushAudit('المالك', 'تصفير كامل والعودة للجولة #1', 'allowed');
+  }));
   socket.on('race:reset', requireController((nextRound) => {
     if (state.permissions.resetAll === 'deny' && !nextRound) {
       pushAudit('المالك', 'محاولة تصفير السباق (مرفوضة حسب الصلاحيات)', 'denied');
