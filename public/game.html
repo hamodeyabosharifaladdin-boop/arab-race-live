@@ -702,6 +702,77 @@
     .track-board.fx-shake {
       animation: boardShake 0.18s linear;
     }
+
+    /* === Two-Zone Map Split (Road Zone vs Roadside Zone) === */
+    .roadside-band {
+      position: absolute;
+      left: 0;
+      right: 0;
+      pointer-events: none;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      font-size: 9.5px;
+      font-weight: 800;
+      color: rgba(255, 255, 255, 0.85);
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    }
+    .roadside-top {
+      top: 0;
+      height: 12.2%;
+      border-bottom: 2px solid rgba(245, 195, 66, 0.65);
+    }
+    .roadside-bottom {
+      bottom: 0;
+      height: 8.6%;
+      border-top: 2px solid rgba(245, 195, 66, 0.65);
+    }
+    .zone-chip {
+      background: rgba(8, 17, 50, 0.72);
+      border: 1px solid rgba(245, 195, 66, 0.5);
+      border-radius: 999px;
+      padding: 1px 7px;
+      font-size: 9px;
+    }
+
+    /* === Helpers vs Saboteurs Interactive FX === */
+    .fx-event-badge {
+      position: fixed;
+      z-index: 1200;
+      pointer-events: none;
+      font-size: 26px;
+      filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.7));
+      animation: fxFloatUp 0.95s ease-out forwards;
+    }
+    @keyframes fxFloatUp {
+      0% { transform: translate(-50%, 0) scale(0.7); opacity: 1; }
+      40% { transform: translate(-50%, -26px) scale(1.25); opacity: 1; }
+      100% { transform: translate(-50%, -56px) scale(0.95); opacity: 0; }
+    }
+    @keyframes bananaSpin {
+      0% { transform: translateX(-10%) rotate(0deg); }
+      100% { transform: translateX(-10%) rotate(360deg); }
+    }
+    .car.fx-spin { animation: bananaSpin 0.65s ease-in-out !important; }
+    .car.fx-trap { filter: grayscale(0.85) brightness(0.7) !important; }
+    .car.fx-shield { filter: drop-shadow(0 0 10px #26e8ff) brightness(1.25) !important; }
+    .chaos-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .chaos-btn {
+      font-size: 11px !important;
+      font-weight: 800 !important;
+      padding: 6px 8px !important;
+      border-radius: 8px !important;
+      cursor: pointer;
+    }
+    .chaos-helper { background: linear-gradient(135deg, #1b5e20, #48a828) !important; color: #fff !important; border: 1px solid #a5d6a7 !important; }
+    .chaos-saboteur { background: linear-gradient(135deg, #7f0000, #d32f2f) !important; color: #fff !important; border: 1px solid #ef9a9a !important; }
   </style>
 </head>
 <body>
@@ -733,7 +804,14 @@
     </div>
 
     <div class="track-board" id="trackBoard">
+      <div class="roadside-band roadside-top">
+        <span class="zone-chip">جوانب الطريق (ديكور)</span>
+        <span class="zone-chip">قسم الطريق (22 مساراً)</span>
+      </div>
       <div class="lanes-layer" id="lanesLayer"></div>
+      <div class="roadside-band roadside-bottom">
+        <span class="zone-chip">جوانب الطريق (حافة سفلية)</span>
+      </div>
     </div>
 
     <div id="threeStage" class="hidden">
@@ -851,6 +929,20 @@
               <button class="btn btn-sm" id="presetCalm">هادئ</button>
               <button class="btn btn-sm btn-cyan" id="presetFast">حماس سريع</button>
               <button class="btn btn-sm btn-gold" id="presetFinal">نهائي</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-title">⚔️ مود المساعدين ضد المخربين</div>
+            <button class="btn btn-sm btn-gold" id="chaosAutoBtn" style="width:100%;">🤖 التفعيل التلقائي أثناء السباق: مطفأ</button>
+            <div class="chaos-grid">
+              <button class="btn btn-sm chaos-btn chaos-helper" data-fx="punch_fwd">🥊 بوكس للأمام (+8%)</button>
+              <button class="btn btn-sm chaos-btn chaos-helper" data-fx="bird_carry">🦅 طائر يحمل ويرمي (+12%)</button>
+              <button class="btn btn-sm chaos-btn chaos-helper" data-fx="shield">⚡ درع وتيربو (+10%)</button>
+              <button class="btn btn-sm chaos-btn chaos-saboteur" data-fx="bomb">💣 قنبلة (-8%)</button>
+              <button class="btn btn-sm chaos-btn chaos-saboteur" data-fx="punch_back">✋ يد للخلف (-6%)</button>
+              <button class="btn btn-sm chaos-btn chaos-saboteur" data-fx="banana">🍌 قشرة موز (دوران)</button>
+              <button class="btn btn-sm chaos-btn chaos-saboteur" data-fx="trap" style="grid-column:span 2;">🕳️ حفرة / فخ (إيقاف 1.5ث)</button>
             </div>
           </div>
 
@@ -3215,6 +3307,106 @@
     try {
       if (localStorage.getItem('arab_race_nes_mode') === '1') setNesTheme(true);
     } catch (_) {}
+
+
+    // === Helpers vs Saboteurs Interactive Mod ===
+    const CHAOS_FX = {
+      punch_fwd:  { icon: '🥊', label: 'بوكس للأمام!', delta: 8,  type: 'helper' },
+      bird_carry: { icon: '🦅', label: 'الطائر حمل السيارة ورماها!', delta: 12, type: 'helper' },
+      shield:     { icon: '⚡', label: 'درع وتيربو!', delta: 10, type: 'helper' },
+      bomb:       { icon: '💣', label: 'قنبلة!', delta: -8, type: 'saboteur' },
+      punch_back: { icon: '✋', label: 'بوكس يد للخلف!', delta: -6, type: 'saboteur' },
+      banana:     { icon: '🍌', label: 'انزلاق على قشرة موز!', delta: -4, type: 'saboteur' },
+      trap:       { icon: '🕳️', label: 'سقوط في حفرة!', delta: -3, type: 'saboteur' },
+    };
+    const carShields = {};
+    const carTrappedUntil = {};
+    let chaosAutoOn = false;
+    let chaosAutoIv = null;
+
+    function spawnFloatingFxIcon(el, icon) {
+      if (!el || typeof el.getBoundingClientRect !== 'function') return;
+      const r = el.getBoundingClientRect();
+      const b = document.createElement('div');
+      b.className = 'fx-event-badge';
+      b.textContent = icon;
+      b.style.left = `${r.left + r.width / 2}px`;
+      b.style.top = `${r.top}px`;
+      document.body.appendChild(b);
+      setTimeout(() => b.remove(), 980);
+    }
+
+    function triggerChaosEffect(fxKey, targetCode = null) {
+      const fx = CHAOS_FX[fxKey];
+      if (!fx) return;
+      const codes = appState?.activeCountries || Object.keys(laneEls);
+      if (!codes.length) return;
+      const code = targetCode || codes[Math.floor(Math.random() * codes.length)];
+      const ref = laneEls[code];
+      const country = appState?.countries?.find((c) => c.code === code);
+      const name = country ? `${country.flag} ${country.name}` : code;
+
+      if (fx.type === 'saboteur' && carShields[code] > Date.now()) {
+        carShields[code] = 0;
+        if (ref?.car) spawnFloatingFxIcon(ref.car, '🛡️');
+        showToast(`🛡️ درع ${name} صدّ ${fx.label}`);
+        return;
+      }
+
+      if (fxKey === 'shield') {
+        carShields[code] = Date.now() + 8000;
+        if (ref?.car) {
+          ref.car.classList.add('fx-shield');
+          setTimeout(() => ref.car.classList.remove('fx-shield'), 2500);
+        }
+      }
+      if (fxKey === 'banana' && ref?.car) {
+        ref.car.classList.add('fx-spin');
+        setTimeout(() => ref.car.classList.remove('fx-spin'), 700);
+      }
+      if (fxKey === 'trap' && ref?.car) {
+        carTrappedUntil[code] = Date.now() + 1500;
+        ref.car.classList.add('fx-trap');
+        setTimeout(() => ref.car.classList.remove('fx-trap'), 1500);
+      }
+      if (fxKey === 'bomb') microShakeBoard();
+
+      const cur = Number(appState?.progress?.[code] || 0);
+      const next = Math.max(0, Math.min(100, Number((cur + fx.delta).toFixed(1))));
+      if (appState?.progress) appState.progress[code] = next;
+      applyCarCurve2D(code, next);
+      updateTop3();
+
+      if (ref?.car) {
+        spawnFloatingFxIcon(ref.car, fx.icon);
+        spawnBoostSparks(ref.car, document.body.classList.contains('theme-nes8bit'));
+      }
+      const ticker = document.getElementById('hotTicker');
+      if (ticker) ticker.textContent = `${fx.icon} ${name}: ${fx.label}`;
+      showToast(`${fx.icon} ${name} — ${fx.label}`);
+    }
+
+    document.querySelectorAll('[data-fx]').forEach((btn) => {
+      btn.addEventListener('click', () => triggerChaosEffect(btn.dataset.fx));
+    });
+
+    const chaosAutoBtn = document.getElementById('chaosAutoBtn');
+    if (chaosAutoBtn) {
+      chaosAutoBtn.addEventListener('click', () => {
+        chaosAutoOn = !chaosAutoOn;
+        chaosAutoBtn.textContent = `🤖 التفعيل التلقائي أثناء السباق: ${chaosAutoOn ? 'مفعّل' : 'مطفأ'}`;
+        if (chaosAutoIv) { clearInterval(chaosAutoIv); chaosAutoIv = null; }
+        if (chaosAutoOn) {
+          const keys = Object.keys(CHAOS_FX);
+          chaosAutoIv = setInterval(() => {
+            if (appState?.mode === 'running') {
+              triggerChaosEffect(keys[Math.floor(Math.random() * keys.length)]);
+            }
+          }, 7000);
+        }
+        showToast(chaosAutoOn ? 'تم تفعيل مود المساعدين ضد المخربين تلقائياً' : 'تم إيقاف التفعيل التلقائي للمود');
+      });
+    }
 
     // Start live connection immediately
     connectSocket();
