@@ -91,11 +91,11 @@
       pointer-events: none;
       z-index: 0;
     }
-    .track-board.bg-classic .lanes-layer { top: 13.5%; bottom: 7.4%; }
-    .track-board.bg-hourglass .lanes-layer { top: 12.6%; bottom: 8.6%; }
-    .track-board.bg-meadow .lanes-layer { top: 12.4%; bottom: 8.4%; }
-    .track-board.bg-castle .lanes-layer { top: 13.8%; bottom: 9.6%; }
-    .track-board.bg-ice .lanes-layer { top: 13.4%; bottom: 9.5%; }
+    .track-board.bg-classic .lanes-layer { top: 13.8%; bottom: 9.2%; }
+    .track-board.bg-hourglass .lanes-layer { top: 12.8%; bottom: 9.0%; }
+    .track-board.bg-meadow .lanes-layer { top: 12.6%; bottom: 9.4%; }
+    .track-board.bg-castle .lanes-layer { top: 13.8%; bottom: 10.6%; }
+    .track-board.bg-ice .lanes-layer { top: 13.4%; bottom: 10.2%; }
     .track-board.bg-classic { background-image: url('/assets/tracks/track-classic.jpg'); }
     .track-board.bg-hourglass { background-image: url('/assets/tracks/track-hourglass.jpg'); }
     .track-board.bg-meadow { background-image: url('/assets/tracks/track-meadow.jpg'); }
@@ -1148,6 +1148,50 @@
       showToast._t = setTimeout(() => el.classList.remove('show'), 2600);
     }
 
+    // Curved-map steering & vertical path offset engine (e.g., hourglass desert track)
+    function applyCarCurve2D(code, rawProgress) {
+      const ref = laneEls[code];
+      if (!ref || !ref.car) return;
+      const p = Math.max(0, Math.min(100, Number(rawProgress || 0)));
+      const pct = Math.max(0, Math.min(94, p * 0.94));
+      ref.car.style.left = `${pct}%`;
+
+      if (currentThemeKey !== 'hourglass') {
+        ref.car.style.transform = 'translateX(-10%)';
+        return;
+      }
+
+      const layer = document.getElementById('lanesLayer');
+      const road = ref.car.parentElement;
+      const layerH = layer ? layer.clientHeight : 480;
+      const roadW = road ? road.clientWidth : 420;
+      const count = Math.max(1, ref.count || 22);
+      const mid = (count - 1) / 2;
+      const normY = mid > 0 ? (ref.idx - mid) / mid : 0; // -1 (top) .. 0 (center) .. +1 (bottom)
+      const baseOffset = normY * (layerH * 0.5);
+
+      const t = p / 100;
+      // Smooth hourglass funnel matching track-hourglass.jpg curves
+      const pinchStrength = 0.64;
+      const s = Math.sin(Math.PI * t);
+      const squeeze = s * s; // 0 at START/FINISH, 1 at center
+      const dy = -baseOffset * pinchStrength * squeeze;
+
+      // Analytical steering angle from slope d(dy)/dt
+      const dSqueezeDt = Math.PI * Math.sin(2 * Math.PI * t);
+      const dDyDt = -baseOffset * pinchStrength * dSqueezeDt;
+      const angleRad = Math.atan2(dDyDt, Math.max(120, roadW * 0.94));
+      const rotDeg = Math.max(-28, Math.min(28, (angleRad * 180) / Math.PI));
+
+      ref.car.style.transform = `translateX(-10%) translateY(${dy.toFixed(1)}px) rotate(${rotDeg.toFixed(1)}deg)`;
+    }
+
+    function refreshAllCarCurves2D() {
+      for (const code of Object.keys(laneEls)) {
+        applyCarCurve2D(code, appState?.progress?.[code] || 0);
+      }
+    }
+
     const THEME_ORDER = ['classic', 'hourglass', 'meadow', 'castle', 'ice'];
     const THEME_LABELS = {
       classic: '🏟️ الملعب',
@@ -1173,6 +1217,7 @@
       updateEnvButtonLabel(t);
       const sel = document.getElementById('themeSelect');
       if (sel && sel.value !== t) sel.value = t;
+      if (typeof refreshAllCarCurves2D === 'function') refreshAllCarCurves2D();
       if (typeof rebuildThreeIfThemeChanged === 'function') rebuildThreeIfThemeChanged(t);
     }
 
@@ -1207,6 +1252,8 @@
           lane,
           car: lane.querySelector(`#car_${c.code}`),
           combo: lane.querySelector(`#combo_${c.code}`),
+          idx,
+          count: active.length,
         };
       });
     }
@@ -1301,8 +1348,7 @@
       for (const code of s.activeCountries) {
         const ref = laneEls[code];
         if (!ref) continue;
-        const pct = Math.max(0, Math.min(94, (s.progress[code] || 0) * 0.94));
-        ref.car.style.left = `${pct}%`;
+        applyCarCurve2D(code, s.progress[code] || 0);
         ref.lane.classList.toggle('near-finish', (s.progress[code] || 0) >= 80);
       }
 
@@ -1396,7 +1442,7 @@
         if (!ref) return;
         if (appState?.progress) appState.progress[code] = progress;
         updateTop3();
-        ref.car.style.left = `${Math.max(0, Math.min(94, progress * 0.94))}%`;
+        applyCarCurve2D(code, progress);
         ref.car.classList.add('boosting');
         ref.lane.classList.toggle('near-finish', progress >= 80);
         if (combo > 1) {
