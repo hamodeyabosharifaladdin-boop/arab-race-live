@@ -205,8 +205,8 @@
       align-items: center;
     }
     @keyframes carDrive {
-      0%, 100% { transform: translateX(-10%) translateY(0px); }
-      50% { transform: translateX(-10%) translateY(-1.6px); }
+      0%, 100% { margin-top: 0px; }
+      50% { margin-top: -1.6px; }
     }
     @keyframes carTurbo {
       0% { filter: drop-shadow(-8px 0 10px rgba(245, 195, 66, 0.95)) brightness(1.2); }
@@ -219,7 +219,7 @@
       display: inline-flex;
       align-items: center;
       gap: 3px;
-      transition: left 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: left 0.25s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s ease-out;
       z-index: 4;
       font-size: 16px;
       filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.65));
@@ -1172,7 +1172,7 @@
 
       const t = p / 100;
       // Smooth hourglass funnel matching track-hourglass.jpg curves
-      const pinchStrength = 0.64;
+      const pinchStrength = 0.72;
       const s = Math.sin(Math.PI * t);
       const squeeze = s * s; // 0 at START/FINISH, 1 at center
       const dy = -baseOffset * pinchStrength * squeeze;
