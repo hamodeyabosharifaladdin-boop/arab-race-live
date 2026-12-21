@@ -373,6 +373,7 @@ const state = {
   durationSec: 30,
   elapsedSec: 0,
   autoRestartSec: 8,
+  autoRestartAt: null,
   autoRestartEnabled: true,
   turboFinaleSec: 8,
   speedMultiplier: 1.5,
@@ -678,14 +679,25 @@ function finishRace(forcedWinnerCode = null) {
   triggerRelayMediaByEvent('win');
   emitState();
 
-  if (state.autoRestartEnabled && !state.killSwitch && isTikTokClientAlive()) {
+  if (autoRestartTimer) {
+    clearTimeout(autoRestartTimer);
+    autoRestartTimer = null;
+  }
+  state.autoRestartAt = null;
+  state.autoRestartAt = null;
+
+  if (state.autoRestartEnabled && !state.killSwitch) {
+    const delaySec = Math.max(1, Math.min(10, Number(state.autoRestartSec) || 8));
+    state.autoRestartAt = Date.now() + delaySec * 1000;
+    state.hotTicker = `جولة جديدة تلقائياً خلال ${delaySec} ثوانٍ...`;
+    emitState();
     autoRestartTimer = setTimeout(() => {
-      if (!isTikTokClientAlive() || state.killSwitch) return;
+      autoRestartTimer = null;
+      state.autoRestartAt = null;
+      if (state.killSwitch) return;
       resetRace(true);
       startRace();
-    }, Math.max(3, state.autoRestartSec) * 1000);
-  } else if (state.autoRestartEnabled && !isTikTokClientAlive()) {
-    state.hotTicker = 'بانتظار فتح بث تيك توك المباشر لبدء الجولة التالية تلقائياً...';
+    }, delaySec * 1000);
   }
 }
 
@@ -1323,7 +1335,7 @@ io.on('connection', (socket) => {
     if (patch.durationSec !== undefined) state.durationSec = clampNum(patch.durationSec, 10, 300, state.durationSec);
     if (patch.speedMultiplier !== undefined) state.speedMultiplier = clampNum(patch.speedMultiplier, 0.4, 5, state.speedMultiplier);
     if (patch.autoRestartEnabled !== undefined) state.autoRestartEnabled = Boolean(patch.autoRestartEnabled);
-    if (patch.autoRestartSec !== undefined) state.autoRestartSec = clampNum(patch.autoRestartSec, 3, 60, state.autoRestartSec);
+    if (patch.autoRestartSec !== undefined) state.autoRestartSec = clampNum(patch.autoRestartSec, 1, 10, state.autoRestartSec);
     if (patch.happyHourActive !== undefined) state.happyHourActive = Boolean(patch.happyHourActive);
     if (ALLOWED_THEMES.includes(patch.theme)) state.theme = patch.theme;
     if (typeof patch.carStyle === 'string') state.carStyle = cleanStr(patch.carStyle, 20, state.carStyle);
