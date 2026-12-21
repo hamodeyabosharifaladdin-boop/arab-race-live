@@ -2804,11 +2804,20 @@
       'kart-oobi.glb', 'kart-oodi.glb', 'kart-ooli.glb', 'kart-oopi.glb', 'kart-oozi.glb'
     ];
     const kenneyGlbCache = {};
+    const kenneyGlbPending = {};
     let kenneyGltfLoader = null;
+    let kenneyLoadedCount = 0;
+    let kenneyWarnedMissing = false;
 
     function attachKenneyGlbCar(wrapperGroup, idx) {
       const THREE = window.THREE;
-      if (!THREE || !THREE.GLTFLoader) return;
+      if (!THREE || !THREE.GLTFLoader) {
+        if (!kenneyWarnedMissing) {
+          kenneyWarnedMissing = true;
+          console.warn('[Kenney 3D] GLTFLoader not loaded');
+        }
+        return;
+      }
       if (!kenneyGltfLoader) kenneyGltfLoader = new THREE.GLTFLoader();
       const file = KENNEY_CAR_FILES[idx % KENNEY_CAR_FILES.length];
       const url = `/assets/models/${file}`;
@@ -2820,10 +2829,13 @@
           if (ch.material && ch.material === wrapperGroup.userData.flameMat) return;
           ch.visible = false;
         });
-        // Rotate Kenney forward (+Z) to track direction (+X) & normalize size
+        // Rotate Kenney forward (+Z) to track direction (+X) and ground wheels at y=0
         model.rotation.y = Math.PI / 2;
-        model.scale.setScalar(0.62);
-        model.position.set(0, 0, 0);
+        model.scale.setScalar(0.66);
+        try {
+          const box = new THREE.Box3().setFromObject(model);
+          model.position.y -= box.min.y;
+        } catch (_) {}
         wrapperGroup.add(model);
       };
 
@@ -2831,14 +2843,32 @@
         applyModel(kenneyGlbCache[file]);
         return;
       }
+      if (kenneyGlbPending[file]) {
+        kenneyGlbPending[file].push(applyModel);
+        return;
+      }
+      kenneyGlbPending[file] = [applyModel];
       kenneyGltfLoader.load(
         url,
         (gltf) => {
           kenneyGlbCache[file] = gltf.scene;
-          applyModel(gltf.scene);
+          kenneyLoadedCount++;
+          const q = kenneyGlbPending[file] || [];
+          delete kenneyGlbPending[file];
+          q.forEach((fn) => fn(gltf.scene));
+          if (kenneyLoadedCount === 1) {
+            showToast('🚗 تم تحميل سيارات Kenney 3D الحقيقية!');
+          }
         },
         undefined,
-        () => { /* Keep built-in low-poly fallback silently if /assets/models/ not uploaded yet */ }
+        (err) => {
+          delete kenneyGlbPending[file];
+          if (!kenneyWarnedMissing) {
+            kenneyWarnedMissing = true;
+            console.warn('[Kenney 3D] Failed to load:', url, err);
+            showToast(`تعذر تحميل ${file} — تأكد من رفع الملفات داخل public/assets/models/`);
+          }
+        }
       );
     }
 
