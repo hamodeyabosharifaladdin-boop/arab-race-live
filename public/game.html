@@ -2548,6 +2548,89 @@
       return g;
     }
 
+    function makeSkyDome3D(theme) {
+      const THREE = window.THREE;
+      const cv = document.createElement('canvas');
+      cv.width = 4;
+      cv.height = 256;
+      const ctx = cv.getContext('2d');
+      const grad = ctx.createLinearGradient(0, 0, 0, 256);
+      if (theme === 'hourglass') {
+        grad.addColorStop(0.0, '#7c3f1c');
+        grad.addColorStop(0.38, '#d97a2f');
+        grad.addColorStop(0.62, '#f8d568');
+        grad.addColorStop(1.0, '#e8c068');
+      } else if (theme === 'meadow') {
+        grad.addColorStop(0.0, '#0f73b8');
+        grad.addColorStop(0.42, '#26a9d2');
+        grad.addColorStop(0.68, '#a6ecff');
+        grad.addColorStop(1.0, '#48a828');
+      } else if (theme === 'castle') {
+        grad.addColorStop(0.0, '#08123a');
+        grad.addColorStop(0.48, '#162ae1');
+        grad.addColorStop(0.72, '#26a9d2');
+        grad.addColorStop(1.0, '#1a2f78');
+      } else if (theme === 'ice') {
+        grad.addColorStop(0.0, '#071333');
+        grad.addColorStop(0.42, '#14386e');
+        grad.addColorStop(0.70, '#5ac8e8');
+        grad.addColorStop(1.0, '#b6e1f4');
+      } else {
+        grad.addColorStop(0.0, '#071033');
+        grad.addColorStop(0.46, '#13286e');
+        grad.addColorStop(0.72, '#26509e');
+        grad.addColorStop(1.0, '#2a6f3e');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 4, 256);
+      const tex = new THREE.CanvasTexture(cv);
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(240, 20, 12),
+        new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false, depthWrite: false })
+      );
+      return dome;
+    }
+
+    function addHorizonRing3D(layer, theme, centerX) {
+      const THREE = window.THREE;
+      const ridgeColors = {
+        hourglass: '#d49243',
+        meadow: '#3b9921',
+        castle: '#182b6e',
+        ice: '#7fb7db',
+        classic: '#1a356e',
+      };
+      const capColors = { ice: '#eefbff', classic: '#284a87' };
+      const c = ridgeColors[theme] || ridgeColors.classic;
+      const segs = 20;
+      const radius = 112;
+      for (let i = 0; i < segs; i++) {
+        const ang = (i / segs) * Math.PI * 2;
+        const h = 11 + ((i * 7) % 13);
+        const r = 18 + ((i * 5) % 9);
+        const peak = new THREE.Mesh(
+          new THREE.ConeGeometry(r, h, 5),
+          new THREE.MeshStandardMaterial({ color: c, flatShading: true, roughness: 0.92 })
+        );
+        peak.position.set(
+          centerX + Math.cos(ang) * radius,
+          h * 0.42 - 1.2,
+          Math.sin(ang) * (radius * 0.85)
+        );
+        peak.rotation.y = ang;
+        layer.add(peak);
+        if (capColors[theme] && h > 16) {
+          const cap = new THREE.Mesh(
+            new THREE.ConeGeometry(r * 0.35, h * 0.32, 5),
+            new THREE.MeshStandardMaterial({ color: capColors[theme], flatShading: true, roughness: 0.85 })
+          );
+          cap.position.set(peak.position.x, h * 0.78 - 1.2, peak.position.z);
+          cap.rotation.y = ang;
+          layer.add(cap);
+        }
+      }
+    }
+
     function buildThreeScene() {
       const THREE = window.THREE;
       const stage = document.getElementById('threeStage');
@@ -2559,20 +2642,34 @@
 
       threeScene = new THREE.Scene();
       threeScene.background = new THREE.Color(tc.sky);
-      threeScene.fog = new THREE.Fog(tc.fog, 58, 155);
+      threeScene.fog = new THREE.Fog(tc.fog, 72, 195);
 
-      threeCamera = new THREE.PerspectiveCamera(42, w / h, 0.1, 220);
+      // Clean modular 3D layers
+      const layerSky = new THREE.Group(); layerSky.name = 'layerSky';
+      const layerHorizon = new THREE.Group(); layerHorizon.name = 'layerHorizon';
+      const layerMidProps = new THREE.Group(); layerMidProps.name = 'layerMidProps';
+      const layerTrack = new THREE.Group(); layerTrack.name = 'layerTrack';
+      const layerDecals = new THREE.Group(); layerDecals.name = 'layerDecals';
+      const layerCars = new THREE.Group(); layerCars.name = 'layerCars';
+      const layerFX = new THREE.Group(); layerFX.name = 'layerFX';
+      threeScene.add(layerSky, layerHorizon, layerMidProps, layerTrack, layerDecals, layerCars, layerFX);
+      window.threeLayers = { layerSky, layerHorizon, layerMidProps, layerTrack, layerDecals, layerCars, layerFX };
+
+      threeCamera = new THREE.PerspectiveCamera(42, w / h, 0.2, 380);
       threeRenderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
       threeRenderer.setSize(w, h);
       threeRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       threeRenderer.shadowMap.enabled = false;
       stage.appendChild(threeRenderer.domElement);
 
+      // Sky Dome ensures zero black gaps from any camera angle
+      layerSky.add(makeSkyDome3D(theme));
+
       // Vibrant low-poly lighting
-      threeScene.add(new THREE.HemisphereLight(tc.sun, tc.ground, 0.72));
-      threeScene.add(new THREE.AmbientLight(tc.ambient, 0.52));
+      threeScene.add(new THREE.HemisphereLight(tc.sun, tc.ground, 0.78));
+      threeScene.add(new THREE.AmbientLight(tc.ambient, 0.55));
       const sun = new THREE.DirectionalLight(tc.sun, 1.15);
-      sun.position.set(14, 34, 22);
+      sun.position.set(14, 38, 24);
       threeScene.add(sun);
 
       const TRACK_LEN = 31;
@@ -2581,27 +2678,31 @@
       const laneW = 1.12;
       const totalW = count * laneW;
       const LABEL_PAD = 7.4;
+      const centerX = -LABEL_PAD / 2;
 
-      // Ground apron
+      // Oversized ground apron so terrain extends smoothly to horizon
       const apron = new THREE.Mesh(
-        new THREE.PlaneGeometry(TRACK_LEN + 110, totalW + 110),
-        new THREE.MeshStandardMaterial({ color: tc.ground, flatShading: true, roughness: 0.92 })
+        new THREE.PlaneGeometry(340, 340),
+        new THREE.MeshStandardMaterial({ color: tc.ground, flatShading: true, roughness: 0.94 })
       );
       apron.rotation.x = -Math.PI / 2;
       apron.position.y = -0.34;
-      threeScene.add(apron);
+      layerHorizon.add(apron);
 
-      // Collect live animation callbacks for the active theme
+      // 360° encircling horizon mountain ridge (eliminates empty edge views)
+      addHorizonRing3D(layerHorizon, theme, centerX);
+
+      // Collect live @low_poly_vibrant environment props & animations into layerMidProps
       const envAnims = [];
-      addLowPolyScenery(threeScene, theme, TRACK_LEN, totalW, LABEL_PAD, envAnims);
+      addLowPolyScenery(layerMidProps, theme, TRACK_LEN, totalW, LABEL_PAD, envAnims);
 
-      // Road slab (with wider left label area)
+      // Track Layer: Road slab
       const road = new THREE.Mesh(
         new THREE.BoxGeometry(TRACK_LEN + LABEL_PAD + 3.2, 0.3, totalW + 1.2),
         new THREE.MeshStandardMaterial({ color: tc.road, flatShading: true, roughness: 0.88 })
       );
-      road.position.set(-LABEL_PAD / 2, -0.15, 0);
-      threeScene.add(road);
+      road.position.set(centerX, -0.15, 0);
+      layerTrack.add(road);
 
       // Alternating dual-color curbs
       const curbMat1 = new THREE.MeshStandardMaterial({ color: tc.curb, flatShading: true, roughness: 0.45 });
@@ -2611,12 +2712,12 @@
       const segW = curbLen / segs;
       for (let i = 0; i < segs; i++) {
         const cm = i % 2 === 0 ? curbMat1 : curbMat2;
-        const cx = -LABEL_PAD / 2 - curbLen / 2 + segW * (i + 0.5);
+        const cx = centerX - curbLen / 2 + segW * (i + 0.5);
         const topSeg = new THREE.Mesh(new THREE.BoxGeometry(segW, 0.4, 0.42), cm);
         topSeg.position.set(cx, 0.05, -totalW / 2 - 0.55);
         const botSeg = topSeg.clone();
         botSeg.position.z = totalW / 2 + 0.55;
-        threeScene.add(topSeg, botSeg);
+        layerTrack.add(topSeg, botSeg);
       }
 
       // Checkered START & FINISH lines
@@ -2627,7 +2728,7 @@
       );
       startLine.rotation.x = -Math.PI / 2;
       startLine.position.set(-TRACK_LEN / 2, 0.025, 0);
-      threeScene.add(startLine);
+      layerTrack.add(startLine);
 
       const finishTex = makeCheckerTexture('#111111', '#ffffff', 2, count);
       const finishLine = new THREE.Mesh(
@@ -2636,9 +2737,9 @@
       );
       finishLine.rotation.x = -Math.PI / 2;
       finishLine.position.set(TRACK_LEN / 2, 0.025, 0);
-      threeScene.add(finishLine);
+      layerTrack.add(finishLine);
 
-      // Overhead Finish Arch
+      // Overhead Finish Arch with live blinking beacon lights
       const archMat = new THREE.MeshStandardMaterial({ color: '#f5c342', flatShading: true, roughness: 0.3, metalness: 0.35 });
       const pillarL = new THREE.Mesh(new THREE.BoxGeometry(0.5, 4.0, 0.5), archMat);
       pillarL.position.set(TRACK_LEN / 2 + 0.4, 2.0, -totalW / 2 - 0.55);
@@ -2646,28 +2747,64 @@
       pillarR.position.z = totalW / 2 + 0.55;
       const crossbar = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, totalW + 1.65), archMat);
       crossbar.position.set(TRACK_LEN / 2 + 0.4, 4.0, 0);
-      threeScene.add(pillarL, pillarR, crossbar);
+      layerTrack.add(pillarL, pillarR, crossbar);
 
-      // Lane dividers + Large Readable Country Decals + Cars
+      const beaconMat = new THREE.MeshBasicMaterial({ color: '#fff59d' });
+      const beaconL = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 8), beaconMat);
+      beaconL.position.set(TRACK_LEN / 2 + 0.4, 4.45, -totalW / 2 - 0.55);
+      const beaconR = beaconL.clone();
+      beaconR.position.z = totalW / 2 + 0.55;
+      layerTrack.add(beaconL, beaconR);
+      envAnims.push((t) => {
+        const blink = Math.sin(t * 5.0) > 0;
+        beaconMat.color.set(blink ? '#ffe066' : '#ff5252');
+      });
+
+      // Lane dividers + Decals Layer + Cars Layer
       threeCars = {};
       const divMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.28 });
       activeList.forEach((c, idx) => {
         const z = -totalW / 2 + laneW * idx + laneW / 2;
         if (idx > 0) {
           const div = new THREE.Mesh(new THREE.BoxGeometry(TRACK_LEN + LABEL_PAD + 1, 0.02, 0.05), divMat);
-          div.position.set(-LABEL_PAD / 2, 0.02, z - laneW / 2);
-          threeScene.add(div);
+          div.position.set(centerX, 0.02, z - laneW / 2);
+          layerTrack.add(div);
         }
         const label = makeLaneLabelDecal(c.flag, c.name, c.color);
         label.position.set(-TRACK_LEN / 2 - 4.0, 0.032, z);
-        threeScene.add(label);
+        layerDecals.add(label);
 
         const car = createKenneyStyleCar(c.color);
         car.scale.setScalar(0.6);
         car.position.set(-TRACK_LEN / 2, 0, z);
-        threeScene.add(car);
+        layerCars.add(car);
         threeCars[c.code] = { mesh: car, targetX: -TRACK_LEN / 2, baseZ: z };
       });
+
+      // Live golden leader halo ring in layerFX tracking whoever is in #1 place
+      const leaderRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.68, 0.92, 16),
+        new THREE.MeshBasicMaterial({ color: '#f5c342', side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+      );
+      leaderRing.rotation.x = -Math.PI / 2;
+      leaderRing.position.set(-TRACK_LEN / 2, 0.05, 0);
+      layerFX.add(leaderRing);
+
+      // Strict camera bounds so camera NEVER leaves the arena or reveals blank/black edges
+      const CAM_BOUNDS = {
+        minX: -TRACK_LEN / 2 - LABEL_PAD - 14,
+        maxX: TRACK_LEN / 2 + 14,
+        minY: 3.4,
+        maxY: 62,
+        minZ: -totalW / 2 - 4,
+        maxZ: totalW / 2 + 46,
+      };
+      function clampCameraVec(v) {
+        v.x = Math.max(CAM_BOUNDS.minX, Math.min(CAM_BOUNDS.maxX, v.x));
+        v.y = Math.max(CAM_BOUNDS.minY, Math.min(CAM_BOUNDS.maxY, v.y));
+        v.z = Math.max(CAM_BOUNDS.minZ, Math.min(CAM_BOUNDS.maxZ, v.z));
+        return v;
+      }
 
       function computeFitCamera(preset) {
         const rw = Math.max(300, stage.clientWidth);
@@ -2676,12 +2813,17 @@
         const vFov = (42 * Math.PI) / 180;
         const fitH = (totalW + 4.8) / (2 * Math.tan(vFov / 2));
         const fitW = (TRACK_LEN + LABEL_PAD + 4.2) / (2 * Math.tan(vFov / 2) * aspect);
-        const dist = Math.max(fitH, fitW);
-        const centerX = -LABEL_PAD / 2;
+        const dist = Math.min(62, Math.max(fitH, fitW));
         if (preset === 2) {
-          return { pos: new THREE.Vector3(centerX, dist * 1.03, 0.01), look: new THREE.Vector3(centerX, 0, 0) };
+          return {
+            pos: clampCameraVec(new THREE.Vector3(centerX, dist * 1.02, 0.01)),
+            look: new THREE.Vector3(centerX, 0, 0),
+          };
         }
-        return { pos: new THREE.Vector3(centerX, dist * 0.72, dist * 0.68), look: new THREE.Vector3(centerX, 0, 0.2) };
+        return {
+          pos: clampCameraVec(new THREE.Vector3(centerX, dist * 0.72, dist * 0.66)),
+          look: new THREE.Vector3(centerX, 0, 0.2),
+        };
       }
 
       if (threeResizeHandler) window.removeEventListener('resize', threeResizeHandler);
@@ -2703,7 +2845,6 @@
         const now = Date.now();
         const t = now * 0.001;
 
-        // Tick live @low_poly_vibrant environment animations
         for (let i = 0; i < envAnims.length; i++) {
           envAnims[i](t);
         }
@@ -2716,7 +2857,7 @@
           obj.targetX = -TRACK_LEN / 2 + (pct / 100) * TRACK_LEN;
           obj.mesh.position.x += (obj.targetX - obj.mesh.position.x) * 0.14;
           obj.mesh.position.y = Math.sin(now * 0.012 + obj.baseZ) * 0.025;
-          if (obj.mesh.position.x > leadX) {
+          if (obj.mesh.position.x >= leadX) {
             leadX = obj.mesh.position.x;
             leadZ = obj.baseZ;
           }
@@ -2724,11 +2865,20 @@
           if (fm) fm.opacity = now < (obj.mesh.userData.boostUntil || 0) ? 0.94 : 0.0;
         }
 
+        // Track #1 car with golden pulsing ring
+        leaderRing.position.set(leadX, 0.055, leadZ);
+        const pulse = 1 + Math.sin(t * 6.0) * 0.14;
+        leaderRing.scale.set(pulse, pulse, 1);
+
         let goal;
         if (camPreset === 1) {
           goal = {
-            pos: new THREE.Vector3(leadX - 9.0, 7.2, leadZ + 7.5),
-            look: new THREE.Vector3(leadX + 2.8, 0.3, leadZ),
+            pos: clampCameraVec(new THREE.Vector3(leadX - 8.5, 7.2, leadZ + 8.5)),
+            look: new THREE.Vector3(
+              Math.max(-TRACK_LEN / 2, Math.min(TRACK_LEN / 2, leadX + 2.8)),
+              0.3,
+              Math.max(-totalW / 2, Math.min(totalW / 2, leadZ))
+            ),
           };
         } else {
           goal = computeFitCamera(camPreset);
@@ -2740,6 +2890,7 @@
           camSnap = false;
         } else {
           threeCamera.position.lerp(goal.pos, 0.12);
+          clampCameraVec(threeCamera.position);
           threeCamera.lookAt(goal.look);
         }
 
