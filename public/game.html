@@ -1427,12 +1427,31 @@
             <span style="color:var(--gold);">${Math.round(p.progress)}%${p.topSupporter ? ' · ' + escapeHtml(p.topSupporter.name) : ''}</span>
           </div>
         `).join('');
-        const tiktokLive = s.tiktok?.status === 'connected';
-        document.getElementById('nextRoundHint').textContent = (s.autoRestartEnabled && tiktokLive)
-          ? `جولة جديدة تلقائياً خلال ${s.autoRestartSec} ثوانٍ...`
-          : (s.autoRestartEnabled ? 'بانتظار فتح بث تيك توك المباشر للجولة التالية' : 'افتح لوحة التحكم واضغط "ابدأ السباق" لجولة جديدة');
+        const hintEl = document.getElementById('nextRoundHint');
+        if (s.autoRestartEnabled) {
+          const maxSec = Math.max(1, Math.min(10, Number(s.autoRestartSec) || 8));
+          const targetTs = s.autoRestartAt && s.autoRestartAt > Date.now()
+            ? Math.min(Date.now() + 10000, Number(s.autoRestartAt))
+            : (window.__nextRoundTargetTs && !wasHidden ? window.__nextRoundTargetTs : Date.now() + maxSec * 1000);
+          window.__nextRoundTargetTs = targetTs;
+          const updateCountdownText = () => {
+            const remSec = Math.max(0, Math.min(10, Math.ceil((window.__nextRoundTargetTs - Date.now()) / 1000)));
+            hintEl.textContent = remSec > 0
+              ? `جولة جديدة تلقائياً خلال ${remSec} ثوانٍ...`
+              : 'جاري الانتقال للجولة التالية الآن...';
+          };
+          updateCountdownText();
+          if (window.__nextRoundIv) clearInterval(window.__nextRoundIv);
+          window.__nextRoundIv = setInterval(updateCountdownText, 250);
+        } else {
+          if (window.__nextRoundIv) { clearInterval(window.__nextRoundIv); window.__nextRoundIv = null; }
+          window.__nextRoundTargetTs = 0;
+          hintEl.textContent = 'افتح لوحة التحكم واضغط "ابدأ السباق" لجولة جديدة';
+        }
         if (wasHidden) startFireworks();
       } else {
+        if (window.__nextRoundIv) { clearInterval(window.__nextRoundIv); window.__nextRoundIv = null; }
+        window.__nextRoundTargetTs = 0;
         podiumEl.classList.add('hidden');
         stopFireworks();
       }
