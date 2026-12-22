@@ -383,6 +383,7 @@ const state = {
   autoRestartSec: 10,
   autoRestartAt: null,
   autoRestartEnabled: true,
+  archiveEmptyRounds: false,
   turboFinaleSec: 8,
   speedMultiplier: 1.5,
   happyHourActive: false,
@@ -669,40 +670,118 @@ function finishRace(forcedWinnerCode = null) {
     .map((code) => ({
       code,
       country: COUNTRIES.find((c) => c.code === code),
-      progress: state.progress[code] || 0,
-      points: state.points[code] || 0,
+      progress: Number(state.progress[code]) || 0,
+      points: Number(state.points[code]) || 0,
       topSupporter: state.topSupporters[code] || null,
+      _tieKey: Math.random(),
     }))
-    .sort((a, b) => b.progress - a.progress || b.points - a.points);
+    .sort((a, b) => b.progress - a.progress || b.points - a.points || a._tieKey - b._tieKey)
+    .map(({ _tieKey, ...entry }) => entry);
 
-  const winnerCode = forcedWinnerCode || (ranked[0] && ranked[0].code) || COUNTRIES[0].code;
-  const winnerObj = COUNTRIES.find((c) => c.code === winnerCode);
+  const maxProgress = ranked.length > 0 ? ranked[0].progress : 0;
+  let winnerCode = null;
+  let winnerObj = null;
+  let isDraw = false;
+  let noWinner = false;
+  let tiedCodes = [];
 
-  state.championship[winnerCode] = (state.championship[winnerCode] || 0) + 1;
-  state.lastWinner = {
-    code: winnerCode,
-    name: winnerObj ? winnerObj.name : winnerCode,
-    flag: winnerObj ? winnerObj.flag : '🏁',
-    topSupporter: state.topSupporters[winnerCode] || null,
-    round: state.roundNumber,
-    time: nowTimeStr(),
-  };
-  state.podium = ranked.slice(0, 3);
-  state.hotTicker = `🏆 فازت ${state.lastWinner.name} بالجولة #${state.roundNumber}!`;
+  if (forcedWinnerCode) {
+    winnerCode = forcedWinnerCode;
+    winnerObj = COUNTRIES.find((c) => c.code === winnerCode);
+  } else if (maxProgress <= 0) {
+    isDraw = true;
+    noWinner = true;
+  } else {
+    const topByProgress = ranked.filter((r) => Math.abs(r.progress - maxProgress) < 1e-6);
+    const maxPoints = Math.max(...topByProgress.map((r) => r.points));
+    const tiedLeaders = topByProgress.filter((r) => r.points === maxPoints);
+    if (tiedLeaders.length > 1) {
+      isDraw = true;
+      tiedCodes = tiedLeaders.map((r) => r.code);
+    } else {
+      winnerCode = tiedLeaders[0].code;
+      winnerObj = COUNTRIES.find((c) => c.code === winnerCode);
+    }
+  }
 
-  state.sessionArchive.unshift({
-    round: state.roundNumber,
-    winner: state.lastWinner.name,
-    winnerCode,
-    time: state.lastWinner.time,
-    podium: state.podium.map((p) => ({ code: p.code, name: p.country?.name, progress: p.progress })),
-    stats: { ...state.stats },
+  if (winnerCode) {
+    state.championship[winnerCode] = (state.championship[winnerCode] || 0) + 1;
+    state.lastWinner = {
+      code: winnerCode,
+      name: winnerObj ? winnerObj.name : winnerCode,
+      flag: winnerObj ? winnerObj.flag : '🏁',
+      topSupporter: state.topSupporters[winnerCode] || null,
+      isDraw: false,
+      noWinner: false,
+      round: state.roundNumber,
+      time: nowTimeStr(),
+    };
+    state.podium = ranked.slice(0, 3);
+    state.hotTicker = `🏆 فازت ${state.lastWinner.name} بالجولة #${state.roundNumber}!`;
+    pushLog('system', `انتهت الجولة #${state.roundNumber} — الفائز: ${state.lastWinner.flag} ${state.lastWinner.name}`);
+  } else if (noWinner) {
+    state.lastWinner = {
+      code: null,
+      name: 'تعادل — لا يوجد فائز',
+      flag: '🤝',
+      topSupporter: null,
+      isDraw: true,
+      noWinner: true,
+      round: state.roundNumber,
+      time: nowTimeStr(),
+    };
+    state.podium = [];
+    state.hotTicker = `🤝 الجولة #${state.roundNumber}: تعادل — لا يوجد فائز (لا يوجد تفاعل)`;
+    pushLog('system', `انتهت الجولة #${state.roundNumber} — تعادل — لا يوجد فائز`);
+  } else {
+    const tiedNames = ranked
+      .filter((r) => tiedCodes.includes(r.code))
+      .map((r) => `${r.country?.flag || ''} ${r.country?.name || r.code}`.trim());
+    const drawLabel = tiedNames.length <= 3
+      ? `تعادل مشترك: ${tiedNames.join('، ')}`
+      : `تعادل مشترك (${tiedNames.length} دول)`;
+    state.lastWinner = {
+      code: null,
+      name: drawLabel,
+      flag: '🤝',
+      topSupporter: null,
+      isDraw: true,
+      noWinner: false,
+      tiedCodes,
+      round: state.roundNumber,
+      time: nowTimeStr(),
+    };
+    state.podium = ranked.slice(0, 3);
+    state.hotTicker = `🤝 الجولة #${state.roundNumber}: ${drawLabel}!`;
+    pushLog('system', `انتهت الجولة #${state.roundNumber} — ${drawLabel}`);
+  }
+
+  if (!noWinner || state.archiveEmptyRounds) {
+    state.sessionArchive.unshift({
+      round: state.roundNumber,
+      winner: state.lastWinner.name,
+      winnerCode,
+      isDraw,
+      noWinner,
+      ...(tiedCodes.length ? { tiedCodes } : {}),
+      time: state.lastWinner.time,
+      podium: state.podium.map((p) => ({ code: p.code, name: p.country?.name, progress: p.progress })),
+      stats: { ...state.stats },
+    });
+    if (state.sessionArchive.length > 25) state.sessionArchive.pop();
+  }
+
+  io.emit('race:finished', {
+    winner: state.lastWinner,
+    podium: state.podium,
+    championship: state.championship,
+    isDraw,
+    noWinner,
+    ...(tiedCodes.length ? { tiedCodes } : {}),
   });
-  if (state.sessionArchive.length > 25) state.sessionArchive.pop();
-
-  pushLog('system', `انتهت الجولة #${state.roundNumber} — الفائز: ${state.lastWinner.flag} ${state.lastWinner.name}`);
-  io.emit('race:finished', { winner: state.lastWinner, podium: state.podium, championship: state.championship });
-  triggerRelayMediaByEvent('win');
+  if (winnerCode) {
+    triggerRelayMediaByEvent('win');
+  }
   emitState();
 
   if (autoRestartTimer) {
@@ -714,14 +793,17 @@ function finishRace(forcedWinnerCode = null) {
   if (state.autoRestartEnabled && !state.killSwitch) {
     const delaySec = Math.max(1, Math.min(10, Number(state.autoRestartSec) || 8));
     state.autoRestartAt = Date.now() + delaySec * 1000;
-    state.hotTicker = `جولة جديدة تلقائياً خلال ${delaySec} ثوانٍ...`;
+    state.hotTicker = noWinner
+      ? `🤝 تعادل — لا يوجد فائز — إعادة ضبط الجولة خلال ${delaySec} ثوانٍ...`
+      : `جولة جديدة تلقائياً خلال ${delaySec} ثوانٍ...`;
     emitState();
     autoRestartTimer = setTimeout(() => {
       autoRestartTimer = null;
       state.autoRestartAt = null;
       if (state.killSwitch) return;
       try {
-        resetRace(true);
+        const advanceRound = !state.lastWinner?.noWinner || state.archiveEmptyRounds;
+        resetRace(advanceRound);
         startRace();
       } catch (err) {
         console.error('[autoRestart] error:', err);
@@ -757,7 +839,8 @@ const autoRestartWatchdog = setInterval(() => {
       autoRestartTimer = null;
     }
     state.autoRestartAt = null;
-    resetRace(true);
+    const advanceRound = !state.lastWinner?.noWinner || state.archiveEmptyRounds;
+    resetRace(advanceRound);
     startRace();
   }
 }, 1000);
@@ -765,7 +848,10 @@ if (typeof autoRestartWatchdog.unref === 'function') autoRestartWatchdog.unref()
 
 function startRace() {
   if (state.killSwitch) return;
-  if (state.mode === 'finished') resetRace(true);
+  if (state.mode === 'finished') {
+    const advanceRound = !state.lastWinner?.noWinner || state.archiveEmptyRounds;
+    resetRace(advanceRound);
+  }
   if (state.mode === 'running') return;
   state.mode = 'running';
   pushLog('system', `بدأ السباق! الجولة #${state.roundNumber}`);
@@ -1560,6 +1646,7 @@ io.on('connection', (socket) => {
       patch.speedMultiplier !== undefined ||
       patch.autoRestartEnabled !== undefined ||
       patch.autoRestartSec !== undefined ||
+      patch.archiveEmptyRounds !== undefined ||
       patch.happyHourActive !== undefined ||
       patch.tieBreaker !== undefined ||
       Array.isArray(patch.activeCountries);
@@ -1574,6 +1661,7 @@ io.on('connection', (socket) => {
     if (patch.speedMultiplier !== undefined) state.speedMultiplier = clampNum(patch.speedMultiplier, 0.4, 5, state.speedMultiplier);
     if (patch.autoRestartEnabled !== undefined) state.autoRestartEnabled = Boolean(patch.autoRestartEnabled);
     if (patch.autoRestartSec !== undefined) state.autoRestartSec = clampNum(patch.autoRestartSec, 1, 10, state.autoRestartSec);
+    if (patch.archiveEmptyRounds !== undefined) state.archiveEmptyRounds = Boolean(patch.archiveEmptyRounds);
     if (patch.happyHourActive !== undefined) state.happyHourActive = Boolean(patch.happyHourActive);
     if (ALLOWED_THEMES.includes(patch.theme)) state.theme = patch.theme;
     if (typeof patch.carStyle === 'string') state.carStyle = cleanStr(patch.carStyle, 20, state.carStyle);
