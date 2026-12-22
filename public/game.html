@@ -1786,7 +1786,7 @@
         const wasHidden = podiumEl.classList.contains('hidden');
         podiumEl.classList.remove('hidden');
         document.getElementById('winnerBanner').textContent = `${s.lastWinner.flag} ${s.lastWinner.name}`;
-      if (typeof spawn3DConfetti === 'function' && appState?.winner) spawn3DConfetti(appState.winner);
+        if (wasHidden && typeof spawn3DConfetti === 'function' && s.lastWinner?.code) spawn3DConfetti(s.lastWinner.code);
         if (s.lastWinner.topSupporter?.name) {
           mvpEl.textContent = `⭐ أقوى داعم: ${s.lastWinner.topSupporter.name}`;
           mvpEl.classList.remove('hidden');

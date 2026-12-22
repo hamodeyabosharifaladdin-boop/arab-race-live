@@ -7,6 +7,21 @@ const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
 
+const PORT = Number(process.env.PORT) || 3000;
+const CONTROL_PIN = (process.env.CONTROL_PIN || '').trim();
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const EULER_API_KEY = (process.env.EULER_API_KEY || '').trim();
+const DEFAULT_TIKTOK_USERNAME = (
+  process.env.DEFAULT_TIKTOK_USERNAME ||
+  process.env.TIKTOK_USERNAME ||
+  'mhamad.abo.hmied'
+).replace(/^@/, '').trim();
+const ALLOWED_ORIGIN = (process.env.ALLOWED_ORIGIN || '').trim();
+
+if (!CONTROL_PIN) {
+  console.warn('[Security] WARNING: CONTROL_PIN is empty! Control panel & Socket.io mutations are UNPROTECTED. Set CONTROL_PIN in Railway Variables.');
+}
+
 // tiktok-live-connector 2.x is an ES module, so it is loaded with dynamic import().
 // The "/legacy" entry keeps the old WebcastPushConnection class and flat event objects
 // (nickname, uniqueId, comment, giftName, diamondCount...), and supports the Euler Stream `signApiKey` option.
@@ -37,21 +52,6 @@ function loadTikTokConnector() {
   return connectorLoadPromise;
 }
 loadTikTokConnector();
-
-const PORT = Number(process.env.PORT) || 3000;
-const CONTROL_PIN = (process.env.CONTROL_PIN || '').trim();
-const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
-const EULER_API_KEY = (process.env.EULER_API_KEY || '').trim();
-const DEFAULT_TIKTOK_USERNAME = (
-  process.env.DEFAULT_TIKTOK_USERNAME ||
-  process.env.TIKTOK_USERNAME ||
-  'mhamad.abo.hmied'
-).replace(/^@/, '').trim();
-const ALLOWED_ORIGIN = (process.env.ALLOWED_ORIGIN || '').trim();
-
-if (!CONTROL_PIN) {
-  console.warn('[Security] WARNING: CONTROL_PIN is empty! Control panel & Socket.io mutations are UNPROTECTED. Set CONTROL_PIN in Railway Variables.');
-}
 
 const app = express();
 app.set('trust proxy', 1);
@@ -489,6 +489,7 @@ let tiktokClient = null;
 let raceTimer = null;
 let autoRestartTimer = null;
 let autoCheckTimer = null;
+let autoBurstTimer = null;
 let lastTikTokAttemptAt = 0;
 let tiktokConsecutiveFails = 0;
 let tiktokBackoffMs = 60000;
@@ -1325,7 +1326,7 @@ app.post(
       return res.status(400).json({ ok: false, error: 'ملف فارغ أو غير صالح' });
     }
     if (buf.length > MAX_MEDIA_FILE_BYTES) {
-      return res.status(413).json({ ok: false, error: 'حجم الملف يتجاوز حد المزامنة الفورية (10 MB)' });
+      return res.status(413).json({ ok: false, error: `حجم الملف يتجاوز حد المزامنة الفورية (${Math.round(MAX_MEDIA_FILE_BYTES / (1024 * 1024))} MB)` });
     }
     const id = String(req.headers['x-media-id'] || `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).replace(/[^a-zA-Z0-9_-]/g, '');
     let name = 'media';
@@ -1615,6 +1616,7 @@ io.on('connection', (socket) => {
     state.killSwitch = Boolean(enabled);
     if (state.killSwitch) {
       stopTimers();
+      if (autoBurstTimer) { clearInterval(autoBurstTimer); autoBurstTimer = null; }
       pushAudit('المالك', 'تفعيل إيقاف الطوارئ (Kill Switch)', 'denied');
     } else {
       pushAudit('المالك', 'إلغاء إيقاف الطوارئ', 'allowed');
@@ -1627,6 +1629,50 @@ io.on('connection', (socket) => {
     const safeList = Array.isArray(actions) ? actions.slice(0, 5) : [];
     for (const act of safeList) applyQuickAction(act);
     pushAudit('المالك', `موافقة على تنفيذ: ${safeList.map((a) => a.label).join(', ')}`, 'allowed');
+  }));
+
+  // Simulation / Test Mode Events (protected + blocked by killSwitch)
+  socket.on('simulate:join', requireController((name) => {
+    if (state.killSwitch) return;
+    handleIncomingJoin(name || 'أحمد العراقي');
+  }));
+  socket.on('simulate:comment', requireController((payload) => {
+    if (state.killSwitch) return;
+    const { name, text } = payload && typeof payload === 'object' ? payload : {};
+    const pick = COUNTRIES[Math.floor(Math.random() * COUNTRIES.length)];
+    handleIncomingComment(name || 'متفاعل تجريبي', text || pick.name);
+  }));
+  socket.on('simulate:gift', requireController((payload) => {
+    if (state.killSwitch) return;
+    const { name, giftName, coins } = payload && typeof payload === 'object' ? payload : {};
+    const rules = state.giftRules || [];
+    const g = rules.length ? rules[Math.floor(Math.random() * rules.length)] : { name: 'وردة', coins: 1 };
+    handleIncomingGift(name || 'داعم تجريبي', giftName || g.name, Number(coins) || g.coins);
+  }));
+  socket.on('simulate:autoburst', requireController((enabled) => {
+    if (autoBurstTimer) {
+      clearInterval(autoBurstTimer);
+      autoBurstTimer = null;
+    }
+    if (enabled && !state.killSwitch) {
+      if (state.mode !== 'running') startRace();
+      autoBurstTimer = setInterval(() => {
+        if (state.mode !== 'running' || state.killSwitch) return;
+        const r = Math.random();
+        if (r < 0.25) handleIncomingJoin(`ضيف_${Math.floor(Math.random() * 999)}`);
+        else if (r < 0.7) {
+          const c = COUNTRIES[Math.floor(Math.random() * COUNTRIES.length)];
+          handleIncomingComment(`متابع_${Math.floor(Math.random() * 99)}`, c.name);
+        } else {
+          const rules = state.giftRules || [];
+          const g = rules.length ? rules[Math.floor(Math.random() * rules.length)] : { name: 'وردة', coins: 1 };
+          handleIncomingGift(`داعم_${Math.floor(Math.random() * 99)}`, g.name, g.coins);
+        }
+      }, 650);
+      pushLog('system', 'تشغيل البث الوهمي التلقائي لاختبار الضغط');
+    } else {
+      pushLog('system', 'إيقاف البث الوهمي التلقائي');
+    }
   }));
 
   socket.on('gifts:resetDefault', requireController(() => {
