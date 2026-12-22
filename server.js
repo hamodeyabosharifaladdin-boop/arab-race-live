@@ -16,8 +16,16 @@ function loadTikTokConnector() {
   if (WebcastPushConnection) return Promise.resolve(WebcastPushConnection);
   if (!connectorLoadPromise) {
     connectorLoadPromise = import('tiktok-live-connector/legacy')
-      .then((mod) => {
+      .then(async (mod) => {
         WebcastPushConnection = mod.WebcastPushConnection || null;
+        if (!EULER_API_KEY) {
+          try {
+            const cfgMod = mod.RoomIdRouteConfig ? mod : await import('tiktok-live-connector').catch(() => null);
+            if (cfgMod && cfgMod.RoomIdRouteConfig) {
+              cfgMod.RoomIdRouteConfig.skipFetchRoomIdFromEulerRoute = true;
+            }
+          } catch (_) {}
+        }
         return WebcastPushConnection;
       })
       .catch((err) => {
@@ -482,6 +490,11 @@ let raceTimer = null;
 let autoRestartTimer = null;
 let autoCheckTimer = null;
 let lastTikTokAttemptAt = 0;
+let tiktokConsecutiveFails = 0;
+let tiktokBackoffMs = 60000;
+let tiktokRetryAfterAt = 0;
+let lastDecodeWarnAt = 0;
+let suppressedDecodeWarns = 0;
 
 function nowTimeStr() {
   return new Date().toLocaleTimeString('ar-IQ', { hour12: false });
@@ -1077,6 +1090,11 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
     return;
   }
 
+  if (forceReconnect) {
+    tiktokConsecutiveFails = 0;
+    tiktokBackoffMs = 60000;
+    tiktokRetryAfterAt = 0;
+  }
   state.tiktok.username = username;
   state.tiktok.lastCheckedAt = nowTimeStr();
   lastTikTokAttemptAt = Date.now();
@@ -1095,7 +1113,7 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
   emitState();
 
   try {
-    const tiktokOpts = { enableExtendedGiftInfo: true };
+    const tiktokOpts = { enableExtendedGiftInfo: Boolean(EULER_API_KEY) };
     if (EULER_API_KEY) tiktokOpts.signApiKey = EULER_API_KEY;
     const client = new WebcastPushConnection(username, tiktokOpts);
     tiktokClient = client;
@@ -1129,7 +1147,19 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
     client.on('error', (err) => {
       // Without an 'error' listener an EventEmitter error crashes the whole Node process.
       // In 2.x the payload is { info, exception }; in 1.x it was a plain Error.
-      console.warn('[TikTok] connector error:', err?.info || err?.exception?.message || err?.message || err);
+      const msg = String(err?.info || err?.exception?.message || err?.message || err);
+      if (msg.includes('Failed to process decoded data')) {
+        const now = Date.now();
+        if (now - lastDecodeWarnAt >= 30000) {
+          console.warn(`[TikTok] connector error: ${msg}${suppressedDecodeWarns ? ` (+${suppressedDecodeWarns} suppressed)` : ''}`);
+          lastDecodeWarnAt = now;
+          suppressedDecodeWarns = 0;
+        } else {
+          suppressedDecodeWarns += 1;
+        }
+        return;
+      }
+      console.warn('[TikTok] connector error:', msg);
     });
     client.on('streamEnd', () => {
       if (tiktokClient !== client) return;
@@ -1164,6 +1194,9 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
       clearTimeout(timeoutId);
     }
     if (tiktokClient !== client) return;
+    tiktokConsecutiveFails = 0;
+    tiktokBackoffMs = 60000;
+    tiktokRetryAfterAt = 0;
     state.tiktok.status = 'connected';
     state.tiktok.lastError = '';
     state.tiktok.lastCheckedAt = nowTimeStr();
@@ -1172,9 +1205,20 @@ async function connectTikTok(rawUsername, forceReconnect = false) {
   } catch (err) {
     tiktokClient = null;
     state.tiktok.status = 'error';
-    // 2.x errors can be long composite messages (one line per source) — keep the panel readable
-    state.tiktok.lastError = translateTikTokError(err?.message);
-    console.warn('[TikTok] connect failed:', err?.message || err);
+    const rawMsg = String(err?.message || err || '');
+    const isBlocked = rawMsg.includes('DEVICE_BLOCKED');
+    tiktokConsecutiveFails += 1;
+    if (isBlocked) {
+      tiktokBackoffMs = 5 * 60 * 1000;
+      tiktokRetryAfterAt = Date.now() + tiktokBackoffMs;
+      state.tiktok.lastError = 'حظر مؤقت من تيك توك (DEVICE_BLOCKED) — سيتم الانتظار 5 دقائق قبل إعادة المحاولة';
+    } else {
+      tiktokBackoffMs = Math.min(180000, 60000 * tiktokConsecutiveFails);
+      tiktokRetryAfterAt = Date.now() + tiktokBackoffMs;
+      // 2.x errors can be long composite messages (one line per source) — keep the panel readable
+      state.tiktok.lastError = translateTikTokError(err?.message);
+    }
+    console.warn(`[TikTok] connect failed (retry in ${Math.round(tiktokBackoffMs / 1000)}s):`, rawMsg);
     state.tiktok.lastCheckedAt = nowTimeStr();
     pushLog('system', `تعذر الاتصال بـ @${username}: ${state.tiktok.lastError}`);
     emitState();
@@ -1209,7 +1253,7 @@ autoCheckTimer = setInterval(() => {
     return;
   }
 
-  if (state.tiktok.autoCheck && state.tiktok.username && state.tiktok.status !== 'connecting' && Date.now() - lastTikTokAttemptAt >= 30000) {
+  if (state.tiktok.autoCheck && state.tiktok.username && state.tiktok.status !== 'connecting' && Date.now() >= tiktokRetryAfterAt) {
     connectTikTok(state.tiktok.username, false);
   } else {
     io.emit('tiktok:status', state.tiktok);
