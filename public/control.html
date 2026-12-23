@@ -132,6 +132,8 @@
       color: #ffe89e;
     }
   </style>
+  <link rel="stylesheet" href="/css/v3.css" />
+  <script src="/js/v3-common.js"></script>
 </head>
 <body class="lite-mode">
   <!-- PIN Lock Modal -->
@@ -245,11 +247,11 @@
         <div class="section-title">🎨 مظهر المضمار على الآيباد 9</div>
         <div class="grid-2">
           <select id="themeSelect">
-            <option value="classic">كلاسيكي 22 مسار</option>
-            <option value="hourglass">الصحراء والساعة الرملية</option>
-            <option value="meadow">المرج الأخضر</option>
-            <option value="castle">القلعة الجليدية</option>
-            <option value="ice">العاصفة الثلجية</option>
+            <option value="classic">🏟️ الملعب الليلي</option>
+            <option value="hourglass">🏜️ الصحراء والواحة</option>
+            <option value="meadow">🌊 الطريق الساحلي</option>
+            <option value="castle">🏰 القلعة الملكية</option>
+            <option value="ice">❄️ القلعة الجليدية</option>
           </select>
           <select id="labelFormatSelect">
             <option value="both">علم + رمز + اسم</option>
@@ -500,6 +502,7 @@
         try { socket.disconnect(); } catch (_) {}
       }
       socket = io({ auth: { token: authToken } });
+      try { window.__v3c && window.__v3c.onSocket(socket); } catch (e) { console.warn('v3', e); }
 
       socket.on('connect', () => {
         socket.emit('device:register', 'control');
@@ -756,6 +759,7 @@
 
     function renderState(s) {
       appState = s;
+      try { window.__v3c && window.__v3c.onState(s); } catch (e) { console.warn('v3', e); }
       updateConnectionUI(s);
       document.getElementById('durationInput').value = s.durationSec;
       document.getElementById('speedRange').value = s.speedMultiplier;
@@ -949,5 +953,6 @@
 
     checkAuthOnLoad();
   </script>
+<script src="/js/v3-control.js"></script>
 </body>
 </html>
