@@ -303,6 +303,20 @@ function cleanStr(value, maxLen, fallback = '') {
 }
 
 const ALLOWED_THEMES = ['classic', 'hourglass', 'meadow', 'castle', 'ice'];
+const GIFT_EFFECTS = ['boost', 'shield', 'slow_rivals', 'turbo2', 'sound', 'media'];
+const GIFT_SFX = ['cheer', 'horn', 'boom', 'coin', 'whoosh'];
+const DIST_MIN = 500;
+const DIST_MAX = 10000;
+const DIST_DEFAULT = 2000;
+
+// Arabic counting noun for countries: 3-10 → دول, 11+ → دولة  (e.g. «22 دولة»)
+function countriesPhrase(n) {
+  const k = Math.max(0, Math.round(Number(n) || 0));
+  if (k === 1) return 'دولة واحدة';
+  if (k === 2) return 'دولتان';
+  if (k >= 3 && k <= 10) return `${k} دول`;
+  return `${k} دولة`;
+}
 const ALLOWED_LABEL_FORMATS = ['both', 'ar', 'code', 'flag'];
 const ALLOWED_PERMISSION_VALUES = ['always', 'once', 'deny'];
 
@@ -317,6 +331,9 @@ function sanitizeAudioPatch(patch) {
   if (patch.ttsMaxSec !== undefined) out.ttsMaxSec = clampNum(patch.ttsMaxSec, 1, 15, 6);
   if (typeof patch.welcomeTemplate === 'string') out.welcomeTemplate = cleanStr(patch.welcomeTemplate, 120) || 'أهلاً بك يا {name}!';
   if (typeof patch.aiStyle === 'string') out.aiStyle = cleanStr(patch.aiStyle, 20, 'hype');
+  if (typeof patch.voiceId === 'string' && ttsLib.isValidVoice(patch.voiceId)) out.voiceId = patch.voiceId;
+  if (patch.ttsEngine === 'auto' || patch.ttsEngine === 'server' || patch.ttsEngine === 'browser') out.ttsEngine = patch.ttsEngine;
+  if (patch.aiCommentary !== undefined) out.aiCommentary = Boolean(patch.aiCommentary);
   return out;
 }
 
@@ -328,6 +345,13 @@ function sanitizeGiftRules(list) {
     boost: clampNum(g?.boost, 1, 500, 5),
     tag: cleanStr(g?.tag, 20),
     icon: cleanStr(g?.icon, 8, '🎁') || '🎁',
+    durationSec: clampNum(g?.durationSec, 3, 60, 8),
+    match: cleanStr(g?.match, 80),
+    effects: Array.isArray(g?.effects)
+      ? Array.from(new Set(g.effects.filter((e) => GIFT_EFFECTS.includes(e)))).slice(0, 6)
+      : ['boost'],
+    sfx: GIFT_SFX.includes(g?.sfx) ? g.sfx : 'cheer',
+    mediaId: cleanStr(g?.mediaId, 60),
   }));
 }
 
@@ -373,10 +397,17 @@ function makeInitialProgress() {
   return { progress, boosts, points, topSupporters };
 }
 
+const { createAI } = require('./lib/ai');
+const ttsLib = require('./lib/tts');
+const aiHelper = createAI({ getApiKey: () => GEMINI_API_KEY });
+
 const initial = makeInitialProgress();
 
 const state = {
   mode: 'idle',
+  raceDistanceM: DIST_DEFAULT,
+  fxTimers: { shield: {}, turbo2: {}, slow: {} },
+  lastSummary: null,
   roundNumber: 1,
   durationSec: 30,
   elapsedSec: 0,
@@ -407,6 +438,9 @@ const state = {
     ttsMaxSec: 6,
     welcomeTemplate: 'أهلاً بك يا {name} في سباق الدول العربية!',
     aiStyle: 'hype',
+    voiceId: 'ar-SA-HamedNeural',
+    ttsEngine: 'auto',
+    aiCommentary: true,
   },
   goal: {
     title: 'هدف 1000 لايك للجولة الذهبية',
@@ -594,11 +628,44 @@ function getPublicState() {
     hasPin: Boolean(CONTROL_PIN),
     hasGeminiKey: Boolean(GEMINI_API_KEY),
     hasEulerKey: Boolean(EULER_API_KEY),
+    ai: aiHelper.status(),
+    ttsVoices: ttsLib.VOICES,
     carSprites: getCarSprites(),
     tiktokConnectorReady: Boolean(WebcastPushConnection),
     countries: COUNTRIES,
     relayMedia: getRelayList(),
   };
+}
+
+function fxOn(kind, code) {
+  const t = state.fxTimers?.[kind]?.[code];
+  return Boolean(t && t > Date.now());
+}
+function slowedByRival(code) {
+  const slow = state.fxTimers?.slow || {};
+  const now = Date.now();
+  return Object.keys(slow).some((owner) => owner !== code && slow[owner] > now);
+}
+let lastLeader = null;
+let last10Said = false;
+
+async function commentate(kind, ctx = {}, force = false) {
+  if (!state.audio.aiCommentary || state.killSwitch) return;
+  try {
+    const r = await aiHelper.commentary(kind, ctx, { force, style: state.audio.aiStyle });
+    if (!r.text) return;
+    io.emit('ai:commentary', { text: r.text, kind, source: r.source });
+    if (state.audio.ttsEnabled) io.emit('tts:speak', { text: r.text, source: 'commentary' });
+  } catch (_) { /* commentary is best-effort */ }
+}
+
+function leaderInfo() {
+  let best = null;
+  for (const code of state.activeCountries) {
+    const p = Number(state.progress[code]) || 0;
+    if (!best || p > best.p) best = { code, p };
+  }
+  return best;
 }
 
 function advanceCountry(code, baseAmount, actorName = 'متفاعل', source = 'comment', coins = 0) {
@@ -620,10 +687,25 @@ function advanceCountry(code, baseAmount, actorName = 'متفاعل', source = '
   }
   const comboBoost = 1 + (state.combos[code].count - 1) * 0.15;
 
-  const delta = Math.max(1, baseAmount * multiplier * comboBoost);
+  if (fxOn('turbo2', code)) multiplier *= 2;
+  if (!fxOn('shield', code) && slowedByRival(code)) multiplier *= 0.5;
+
+  // Progress is a 0-100 % of the track. The base tuning is for a 2000 m track, so the
+  // gain is scaled by 2000/distance: longer track = slower relative progress.
+  const distScale = DIST_DEFAULT / clampNum(state.raceDistanceM, DIST_MIN, DIST_MAX, DIST_DEFAULT);
+  const delta = Math.max(distScale, baseAmount * multiplier * comboBoost * distScale);
   state.progress[code] = Math.min(100, Number((state.progress[code] + delta).toFixed(2)));
   state.points[code] = (state.points[code] || 0) + Math.round(delta * 10);
   state.boosts[code] = now + 900;
+
+  const lead = leaderInfo();
+  if (lead && lead.p >= 6) {
+    if (lastLeader && lastLeader !== lead.code) {
+      const lc = COUNTRIES.find((c) => c.code === lead.code);
+      commentate('lead', { name: lc?.name });
+    }
+    lastLeader = lead.code;
+  }
 
   if (actorName) {
     const existing = state.supporters[actorName] || { name: actorName, totalCoins: 0, totalLikes: 0, team: code };
@@ -739,7 +821,7 @@ function finishRace(forcedWinnerCode = null) {
       .map((r) => `${r.country?.flag || ''} ${r.country?.name || r.code}`.trim());
     const drawLabel = tiedNames.length <= 3
       ? `تعادل مشترك: ${tiedNames.join('، ')}`
-      : `تعادل مشترك (${tiedNames.length} دول)`;
+      : `تعادل مشترك (${countriesPhrase(tiedNames.length)})`;
     state.lastWinner = {
       code: null,
       name: drawLabel,
@@ -783,6 +865,7 @@ function finishRace(forcedWinnerCode = null) {
     triggerRelayMediaByEvent('win');
   }
   emitState();
+  announceRoundEnd(ranked, winnerCode, isDraw);
 
   if (autoRestartTimer) {
     clearTimeout(autoRestartTimer);
@@ -810,6 +893,25 @@ function finishRace(forcedWinnerCode = null) {
       }
     }, delaySec * 1000);
   }
+}
+
+function announceRoundEnd(ranked, winnerCode, isDraw) {
+  const w = state.lastWinner || {};
+  const second = ranked[1]?.country?.name || '';
+  const info = {
+    round: state.roundNumber,
+    winner: winnerCode ? w.name : '',
+    second,
+    topSupporter: winnerCode ? (state.topSupporters[winnerCode]?.name || '') : '',
+    gifts: state.stats.totalGifts,
+    distanceM: state.raceDistanceM,
+  };
+  commentate(isDraw ? 'draw' : 'win', { name: w.name, round: state.roundNumber }, true);
+  aiHelper.summary(info).then((r) => {
+    state.lastSummary = { text: r.text, source: r.source, round: state.roundNumber };
+    io.emit('ai:summary', state.lastSummary);
+    emitState();
+  }).catch(() => {});
 }
 
 function stopTimers() {
@@ -854,6 +956,9 @@ function startRace() {
   }
   if (state.mode === 'running') return;
   state.mode = 'running';
+  lastLeader = null;
+  last10Said = false;
+  commentate('start', { round: state.roundNumber, name: `${countriesPhrase(state.activeCountries.length)}` }, true);
   pushLog('system', `بدأ السباق! الجولة #${state.roundNumber}`);
   state.hotTicker = `🏁 انطلقت الجولة #${state.roundNumber}! اكتب اسم دولتك لتسريع سيارتك!`;
 
@@ -861,6 +966,11 @@ function startRace() {
     if (state.mode !== 'running') return;
     state.elapsedSec = Number((state.elapsedSec + 0.5).toFixed(1));
     io.emit('race:tick', { elapsedSec: state.elapsedSec, durationSec: state.durationSec, mode: state.mode });
+    if (!last10Said && state.durationSec > 14 && state.durationSec - state.elapsedSec <= 10) {
+      last10Said = true;
+      const l = leaderInfo();
+      commentate('last10', { name: COUNTRIES.find((c) => c.code === l?.code)?.name || '' }, true);
+    }
     if (state.elapsedSec >= state.durationSec) {
       finishRace();
     }
@@ -886,6 +996,8 @@ function resetRace(nextRound = false) {
   state.points = fresh.points;
   state.topSupporters = fresh.topSupporters;
   state.combos = Object.create(null);
+  state.fxTimers = { shield: {}, turbo2: {}, slow: {} };
+  lastLeader = null;
   state.elapsedSec = 0;
   state.mode = 'idle';
   state.podium = [];
@@ -1085,6 +1197,43 @@ function handleIncomingRepost(name) {
   }
 }
 
+function findGiftRule(giftName) {
+  const g = String(giftName || '');
+  const low = g.toLowerCase();
+  const rules = state.giftRules || [];
+  return rules.find((r) => r.name === g || r.id === g)
+    || rules.find((r) => String(r.name).toLowerCase() === low || String(r.id).toLowerCase() === low)
+    || rules.find((r) => r.match && r.match.split(/[,،|]/).map((x) => x.trim().toLowerCase()).filter(Boolean).includes(low));
+}
+
+function applyGiftEffects(rule, team, actor, durSec) {
+  const now = Date.now();
+  const ms = Math.max(3, Math.min(60, durSec)) * 1000;
+  const fx = rule.effects || [];
+  if (fx.includes('shield')) {
+    state.fxTimers.shield[team] = now + ms;
+    io.emit('chaos:trigger', { fxKey: 'shield', code: team, actor, source: 'gift_rule', durationSec: ms / 1000 });
+  }
+  if (fx.includes('turbo2')) {
+    state.fxTimers.turbo2[team] = now + ms;
+    io.emit('fx:status', { kind: 'turbo2', code: team, durationSec: ms / 1000, actor });
+  }
+  if (fx.includes('slow_rivals')) {
+    state.fxTimers.slow[team] = now + ms;
+    io.emit('fx:status', { kind: 'slow_rivals', code: team, durationSec: ms / 1000, actor });
+  }
+  if (fx.includes('sound')) io.emit('fx:sound', { sfx: rule.sfx || 'cheer', actor });
+  if (fx.includes('media') && rule.mediaId) {
+    const relay = mediaRelay.get(rule.mediaId);
+    if (relay) {
+      io.emit('media:play', {
+        id: relay.id, name: relay.name, type: relay.type,
+        url: `/api/media/${encodeURIComponent(relay.id)}`, durationSec: relay.durationSec, trigger: 'gift',
+      });
+    }
+  }
+}
+
 function handleIncomingGift(name, giftName, coins = 1) {
   const safeName = String(name || 'داعم').slice(0, 40);
   const safeGift = String(giftName || 'هدية').slice(0, 50);
@@ -1093,8 +1242,9 @@ function handleIncomingGift(name, giftName, coins = 1) {
   state.stats.totalGifts += 1;
   state.stats.totalCoins += safeCoins;
 
-  const rule = state.giftRules.find((g) => g.name === safeGift || g.id === safeGift);
-  const boostPower = rule ? rule.boost : Math.min(80, Math.max(4, Math.sqrt(safeCoins) * 5));
+  const rule = findGiftRule(safeGift);
+  const ruleFx = Array.isArray(rule?.effects) ? rule.effects : ['boost'];
+  const boostPower = rule ? (ruleFx.includes('boost') || !ruleFx.length ? rule.boost : 0) : Math.min(80, Math.max(4, Math.sqrt(safeCoins) * 5));
   const autoDurSec = rule?.durationSec
     ? Math.max(3, Math.min(60, Number(rule.durationSec)))
     : Math.max(5, Math.min(60, Math.round(safeCoins * 0.15 + 5)));
@@ -1102,7 +1252,10 @@ function handleIncomingGift(name, giftName, coins = 1) {
   const cObj = COUNTRIES.find((c) => c.code === team);
 
   // Special gift automations (#5, #6, #7, #9, #10)
-  if (safeCoins >= 500 || rule?.id === 'lion' || rule?.id === 'universe') {
+  const customFx = ruleFx.some((e) => e !== 'boost');
+  if (customFx) {
+    applyGiftEffects(rule, team, safeName, autoDurSec);
+  } else if (safeCoins >= 500 || rule?.id === 'lion' || rule?.id === 'universe') {
     const others = state.activeCountries.filter((c) => c !== team);
     others.slice(0, 6).forEach((oc) => {
       io.emit('chaos:trigger', { fxKey: 'trap', code: oc, actor: safeName, source: 'gift_lion' });
@@ -1135,7 +1288,8 @@ function handleIncomingGift(name, giftName, coins = 1) {
   });
   io.emit('tts:speak', { text: `شكراً يا ${safeName} على ${safeGift} لـ ${cObj?.name || 'فريقك'}`, source: 'gift' });
   triggerRelayMediaByEvent('gift');
-  advanceCountry(team, boostPower, safeName, 'gift', safeCoins);
+  if (safeCoins >= 100) commentate('gift', { actor: safeName, name: cObj?.name, coins: safeCoins });
+  if (boostPower > 0) advanceCountry(team, boostPower, safeName, 'gift', safeCoins);
 }
 
 function translateTikTokError(raw) {
@@ -1461,6 +1615,17 @@ app.delete('/api/media/:id', verifyControlAuth, (req, res) => {
 });
 
 // AI Helper / Search endpoint
+app.get('/api/tts', (req, res) => ttsLib.handle(req, res));
+app.get('/api/tts/voices', (_req, res) => res.json({ ok: true, voices: ttsLib.VOICES, default: ttsLib.DEFAULT_VOICE }));
+app.get('/api/ai/status', verifyControlAuth, (_req, res) => res.json({ ok: true, ...aiHelper.status() }));
+app.post('/api/ai/suggest', verifyControlAuth, async (req, res) => {
+  const kind = req.body?.kind === 'rounds' ? 'rounds' : 'gifts';
+  res.json({ ok: true, kind, ...(await aiHelper.suggest(kind, {})) });
+});
+app.post('/api/ai/summary', verifyControlAuth, (_req, res) => {
+  res.json({ ok: true, summary: state.lastSummary });
+});
+
 app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
   const prompt = String(req.body?.prompt || '').trim().slice(0, 500);
   if (!prompt) return res.status(400).json({ ok: false, error: 'اكتب أمراً أو سؤالاً أولاً' });
@@ -1470,50 +1635,12 @@ app.post('/api/ai/command', verifyControlAuth, async (req, res) => {
     return res.json({ ok: false, error: 'إيقاف الطوارئ مفعّل — ألغِ التفعيل أولاً' });
   }
 
-  const actions = [];
-  if (/ابد[أا]\s*السباق|شغ[ّ]?ل\s*السباق/.test(prompt)) actions.push({ type: 'race:start', label: 'بدء السباق' });
-  if (/اوقف|توقف|إيقاف\s*مؤقت/.test(prompt)) actions.push({ type: 'race:pause', label: 'إيقاف مؤقت' });
-  if (/صفر|إعادة\s*السباق|جولة\s*جديدة/.test(prompt)) actions.push({ type: 'race:reset', label: 'إعادة ضبط السباق' });
-  if (/سريع|سرعة|مضاعف|حماس/.test(prompt)) actions.push({ type: 'speed:set', value: 2.2, label: 'رفع السرعة إلى 2.2x' });
-  if (/بطي|خفف\s*السرعة|هاد[ئء]/.test(prompt)) actions.push({ type: 'speed:set', value: 0.9, label: 'خفض السرعة إلى 0.9x' });
-  if (/مؤثر|كتم|صوت/.test(prompt)) actions.push({ type: 'audio:toggleWelcome', label: 'تبديل صوت الترحيب' });
-
-  let reply = '';
-  if (GEMINI_API_KEY) {
-    const models = process.env.GEMINI_MODEL
-      ? [process.env.GEMINI_MODEL.trim(), 'gemini-3.5-flash-lite']
-      : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
-    const apiBase = 'https://generativelanguage.googleapis.com/v1beta/models';
-    for (const modelName of models) {
-      try {
-        const geminiUrl = `${apiBase}/${modelName}:generateContent`;
-        const apiRes = await fetch(geminiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
-          signal: AbortSignal.timeout(10000),
-          body: JSON.stringify({
-            contents: [{
-              role: 'user',
-              parts: [{
-                text: `أنت مساعد داخل لوحة تحكم لعبة سباق سيارات لـ 22 دولة عربية على بث تيك توك. أجب باختصار شديد باللهجة العربية الواضحة (جملة أو جملتين فقط).\nحالة اللعبة: ${state.mode}، الجولة #${state.roundNumber}، السرعة ${state.speedMultiplier}x.\nطلب المستخدم: ${prompt}`,
-              }],
-            }],
-          }),
-        });
-        const data = await apiRes.json();
-        reply = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
-        if (reply) break;
-      } catch (_) {
-        reply = '';
-      }
-    }
-  }
-
-  if (!reply) {
-    reply = actions.length
-      ? `تم فهم الأمر: ${actions.map((a) => a.label).join('، ')}.`
-      : `يمكنك التحكم بالسباق (ابدأ، إيقاف، رفع السرعة، خفض السرعة) أو ربط GEMINI_API_KEY على Railway للذكاء الكامل.`;
-  }
+  const ai = await aiHelper.analyzeCommand(prompt, {
+    mode: state.mode, round: state.roundNumber, speed: state.speedMultiplier,
+    distanceM: state.raceDistanceM, theme: state.theme,
+  });
+  const reply = ai.reply;
+  const actions = ai.actions;
 
   const perm = state.permissions.aiCommands || 'once';
   if (perm === 'deny') {
@@ -1548,6 +1675,15 @@ function applyQuickAction(act) {
     }
     state.speedMultiplier = clampNum(act.value, 0.4, 5, 1.5);
     emitState();
+  } else if (act.type === 'distance:set') {
+    if (state.permissions.raceRules === 'deny') {
+      pushAudit('AI', 'تغيير المسافة (مرفوض حسب الصلاحيات)', 'denied');
+      return;
+    }
+    state.raceDistanceM = Math.round(clampNum(act.value, DIST_MIN, DIST_MAX, state.raceDistanceM));
+    emitState();
+  } else if (act.type === 'theme:set') {
+    if (ALLOWED_THEMES.includes(act.value)) { state.theme = act.value; emitState(); }
   } else if (act.type === 'audio:toggleWelcome') {
     state.audio.welcomeEnabled = !state.audio.welcomeEnabled;
     emitState();
@@ -1643,6 +1779,7 @@ io.on('connection', (socket) => {
     const patch = rawPatch && typeof rawPatch === 'object' ? rawPatch : {};
     const touchesRaceRules =
       patch.durationSec !== undefined ||
+      patch.raceDistanceM !== undefined ||
       patch.speedMultiplier !== undefined ||
       patch.autoRestartEnabled !== undefined ||
       patch.autoRestartSec !== undefined ||
@@ -1658,6 +1795,7 @@ io.on('connection', (socket) => {
     }
 
     if (patch.durationSec !== undefined) state.durationSec = clampNum(patch.durationSec, 10, 300, state.durationSec);
+    if (patch.raceDistanceM !== undefined) state.raceDistanceM = Math.round(clampNum(patch.raceDistanceM, DIST_MIN, DIST_MAX, state.raceDistanceM));
     if (patch.speedMultiplier !== undefined) state.speedMultiplier = clampNum(patch.speedMultiplier, 0.4, 5, state.speedMultiplier);
     if (patch.autoRestartEnabled !== undefined) state.autoRestartEnabled = Boolean(patch.autoRestartEnabled);
     if (patch.autoRestartSec !== undefined) state.autoRestartSec = clampNum(patch.autoRestartSec, 1, 10, state.autoRestartSec);
