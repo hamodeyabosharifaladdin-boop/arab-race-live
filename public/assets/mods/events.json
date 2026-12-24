@@ -1,0 +1,10 @@
+{
+  "_help": "type المسموح: team_turbo | sandstorm | hit_leader | shuffle | fireworks. durationSec بالثواني. factor مُعامل السرعة (أقل = أبطأ). sfx اسم مؤثر من v3-sfx.js. اربط الحدث بهدية من تبويب «الهدايا» (حقل المود).",
+  "events": [
+    { "id": "team_turbo", "name": "تيربو جماعي", "icon": "🚀", "type": "team_turbo", "durationSec": 8, "sfx": "turbo", "desc": "كل السيارات ×2 لعدة ثوانٍ" },
+    { "id": "sandstorm", "name": "عاصفة رملية", "icon": "🌪️", "type": "sandstorm", "durationSec": 8, "factor": 0.6, "sfx": "storm", "desc": "إبطاء الجميع مؤقتاً مع غبار" },
+    { "id": "hit_leader", "name": "ضربة للمتصدر", "icon": "💥", "type": "hit_leader", "durationSec": 6, "factor": 0.35, "sfx": "hit", "desc": "إبطاء المتصدر فقط" },
+    { "id": "shuffle", "name": "تبديل مراكز", "icon": "🔀", "type": "shuffle", "maxProgress": 85, "sfx": "whoosh", "desc": "يبدّل تقدّم دولتين عشوائياً" },
+    { "id": "fireworks", "name": "ألعاب نارية", "icon": "🎆", "type": "fireworks", "durationSec": 5, "sfx": "firework", "desc": "احتفال ناري على المضمار" }
+  ]
+}
