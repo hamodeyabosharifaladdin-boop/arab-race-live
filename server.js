@@ -326,6 +326,8 @@ function sanitizeAudioPatch(patch) {
     if (patch[k] !== undefined) out[k] = Boolean(patch[k]);
   }
   if (patch.volume !== undefined) out.volume = clampNum(patch.volume, 0, 1, 0.85);
+  if (patch.sfxMasterOn !== undefined) out.sfxMasterOn = Boolean(patch.sfxMasterOn);
+  if (patch.sfxMasterVol !== undefined) out.sfxMasterVol = clampNum(patch.sfxMasterVol, 0, 1, 0.7);
   if (patch.ttsRate !== undefined) out.ttsRate = clampNum(patch.ttsRate, 0.5, 2, 1.05);
   if (patch.ttsPitch !== undefined) out.ttsPitch = clampNum(patch.ttsPitch, 0, 2, 1);
   if (patch.ttsMaxSec !== undefined) out.ttsMaxSec = clampNum(patch.ttsMaxSec, 1, 15, 6);
@@ -352,6 +354,7 @@ function sanitizeGiftRules(list) {
       : ['boost'],
     sfx: GIFT_SFX.includes(g?.sfx) ? g.sfx : 'cheer',
     mediaId: cleanStr(g?.mediaId, 60),
+    modId: /^[a-z0-9_-]{0,40}$/.test(String(g?.modId || '')) ? String(g?.modId || '') : '',
   }));
 }
 
@@ -408,6 +411,8 @@ const state = {
   raceDistanceM: DIST_DEFAULT,
   fxTimers: { shield: {}, turbo2: {}, slow: {} },
   lastSummary: null,
+  themeMod: '',
+  modFx: { stormUntil: 0, stormFactor: 1, hit: {} },
   roundNumber: 1,
   durationSec: 30,
   elapsedSec: 0,
@@ -428,6 +433,8 @@ const state = {
   cleanFullscreen: false,
   audio: {
     sfxEnabled: true,
+    sfxMasterOn: true,
+    sfxMasterVol: 0.7,
     welcomeEnabled: true,
     musicEnabled: false,
     ttsEnabled: true,
@@ -688,6 +695,13 @@ function advanceCountry(code, baseAmount, actorName = 'متفاعل', source = '
   const comboBoost = 1 + (state.combos[code].count - 1) * 0.15;
 
   if (fxOn('turbo2', code)) multiplier *= 2;
+  {
+    const nowT = Date.now();
+    const mf = state.modFx;
+    if (mf && mf.stormUntil > nowT) multiplier *= mf.stormFactor;
+    const h = mf && mf.hit[code];
+    if (h && h.until > nowT) multiplier *= h.factor;
+  }
   if (!fxOn('shield', code) && slowedByRival(code)) multiplier *= 0.5;
 
   // Progress is a 0-100 % of the track. The base tuning is for a 2000 m track, so the
@@ -997,6 +1011,7 @@ function resetRace(nextRound = false) {
   state.topSupporters = fresh.topSupporters;
   state.combos = Object.create(null);
   state.fxTimers = { shield: {}, turbo2: {}, slow: {} };
+  state.modFx = { stormUntil: 0, stormFactor: 1, hit: {} };
   lastLeader = null;
   state.elapsedSec = 0;
   state.mode = 'idle';
@@ -1197,6 +1212,50 @@ function handleIncomingRepost(name) {
   }
 }
 
+// ---- JSON chaos mods (public/assets/mods/events.json) ------------------------------
+const MOD_TYPES = ['team_turbo', 'sandstorm', 'hit_leader', 'shuffle', 'fireworks'];
+const modLastRun = new Map();
+function loadModEvents() {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, 'public', 'assets', 'mods', 'events.json'), 'utf8');
+    const j = JSON.parse(raw);
+    return Array.isArray(j.events) ? j.events : [];
+  } catch (_) { return []; }
+}
+function runMod(id, actor) {
+  const ev = loadModEvents().find((e) => e && e.id === id && MOD_TYPES.includes(e.type));
+  if (!ev) return false;
+  const now = Date.now();
+  if (now - (modLastRun.get(id) || 0) < 2500) return false;   // anti-spam
+  modLastRun.set(id, now);
+  const dur = clampNum(ev.durationSec, 2, 30, 8);
+  const running = state.mode === 'running';
+  const info = { id: ev.id, name: cleanStr(ev.name, 40), icon: cleanStr(ev.icon, 8), type: ev.type, durationSec: dur, sfx: cleanStr(ev.sfx, 20), actor: cleanStr(actor, 40) };
+  if (ev.type === 'team_turbo' && running) {
+    state.activeCountries.forEach((c) => { state.fxTimers.turbo2[c] = now + dur * 1000; });
+  } else if (ev.type === 'sandstorm' && running) {
+    state.modFx.stormUntil = now + dur * 1000;
+    state.modFx.stormFactor = clampNum(ev.factor, 0.3, 1, 0.6);
+  } else if (ev.type === 'hit_leader' && running) {
+    const l = leaderInfo();
+    if (l) { state.modFx.hit[l.code] = { until: now + dur * 1000, factor: clampNum(ev.factor, 0.1, 1, 0.35) }; info.code = l.code; }
+  } else if (ev.type === 'shuffle' && running) {
+    const maxP = clampNum(ev.maxProgress, 20, 95, 85);
+    const pool = state.activeCountries.filter((c) => (Number(state.progress[c]) || 0) < maxP);
+    if (pool.length >= 2) {
+      const a = pool[Math.floor(Math.random() * pool.length)];
+      let b = a;
+      while (b === a) b = pool[Math.floor(Math.random() * pool.length)];
+      const t = state.progress[a]; state.progress[a] = state.progress[b]; state.progress[b] = t;
+      info.codes = [a, b];
+    }
+  }
+  io.emit('mod:fx', info);
+  pushLog('system', `${info.icon} مود: ${info.name}${info.actor ? ' — ' + info.actor : ''}`);
+  emitState();
+  return true;
+}
+
 function findGiftRule(giftName) {
   const g = String(giftName || '');
   const low = g.toLowerCase();
@@ -1222,6 +1281,7 @@ function applyGiftEffects(rule, team, actor, durSec) {
     state.fxTimers.slow[team] = now + ms;
     io.emit('fx:status', { kind: 'slow_rivals', code: team, durationSec: ms / 1000, actor });
   }
+  if (rule.modId) runMod(rule.modId, actor);
   if (fx.includes('sound')) io.emit('fx:sound', { sfx: rule.sfx || 'cheer', actor });
   if (fx.includes('media') && rule.mediaId) {
     const relay = mediaRelay.get(rule.mediaId);
@@ -1252,7 +1312,7 @@ function handleIncomingGift(name, giftName, coins = 1) {
   const cObj = COUNTRIES.find((c) => c.code === team);
 
   // Special gift automations (#5, #6, #7, #9, #10)
-  const customFx = ruleFx.some((e) => e !== 'boost');
+  const customFx = ruleFx.some((e) => e !== 'boost') || Boolean(rule?.modId);
   if (customFx) {
     applyGiftEffects(rule, team, safeName, autoDurSec);
   } else if (safeCoins >= 500 || rule?.id === 'lion' || rule?.id === 'universe') {
@@ -1802,6 +1862,7 @@ io.on('connection', (socket) => {
     if (patch.archiveEmptyRounds !== undefined) state.archiveEmptyRounds = Boolean(patch.archiveEmptyRounds);
     if (patch.happyHourActive !== undefined) state.happyHourActive = Boolean(patch.happyHourActive);
     if (ALLOWED_THEMES.includes(patch.theme)) state.theme = patch.theme;
+    if (typeof patch.themeMod === 'string' && /^[a-z0-9_-]{0,30}$/.test(patch.themeMod)) state.themeMod = patch.themeMod;
     if (typeof patch.carStyle === 'string') state.carStyle = cleanStr(patch.carStyle, 20, state.carStyle);
     if (ALLOWED_LABEL_FORMATS.includes(patch.labelFormat)) state.labelFormat = patch.labelFormat;
     if (patch.showEffects !== undefined) state.showEffects = Boolean(patch.showEffects);
@@ -1917,6 +1978,9 @@ io.on('connection', (socket) => {
       { id: 'universe', name: 'الكون', coins: 1000, boost: 100, tag: 'أسطوري', icon: '🌌', durationSec: 60 },
     ];
     emitState();
+  }));
+  socket.on('mod:run', requireController((payload = {}) => {
+    runMod(String(payload?.id || '').slice(0, 40), 'التحكم');
   }));
   socket.on('chaos:manual', requireController(({ fxKey, code } = {}) => {
     if (fxKey) io.emit('chaos:trigger', { fxKey, code: code || null, actor: 'التحكم', source: 'manual' });
