@@ -1,0 +1,18 @@
+{
+  "_help": "كل ثيم يغيّر ألوان 3D (sky, fog, ground, road, curb, curb2, ambient, sun) وألوان الحواجز والرصيف (barrier, walk) ولمسة 2D (css: filter / tint). أي مفتاح غير مذكور يبقى كما في البيئة المختارة.",
+  "themes": [
+    { "id": "default", "name": "الافتراضي", "icon": "🎯", "desc": "ألوان البيئة الأصلية", "colors": {}, "css": { "filter": "none", "tint": "transparent" } },
+    { "id": "desert_sunset", "name": "غروب الصحراء", "icon": "🌅", "desc": "سماء برتقالية دافئة",
+      "colors": { "sky": "#e0612a", "fog": "#f09a55", "ground": "#e8b868", "road": "#3a2f28", "curb": "#ffd166", "curb2": "#b5451b", "ambient": "#ffd9b0", "sun": "#ff9d4d", "barrier": "#c2410c", "walk": "#d9a566" },
+      "sunIntensity": 1.15, "css": { "filter": "sepia(.35) saturate(1.25) hue-rotate(-10deg)", "tint": "rgba(255,120,40,.10)" } },
+    { "id": "neon_night", "name": "ليل نيون", "icon": "🌃", "desc": "أضواء نيون بنفسجية",
+      "colors": { "sky": "#12002e", "fog": "#2a0a5e", "ground": "#14102e", "road": "#101018", "curb": "#00e5ff", "curb2": "#ff2bd6", "ambient": "#9a7bff", "sun": "#ff5cf0", "barrier": "#ff2bd6", "walk": "#2b2552" },
+      "sunIntensity": 0.8, "css": { "filter": "hue-rotate(250deg) saturate(1.5) brightness(.9)", "tint": "rgba(160,0,255,.12)" } },
+    { "id": "ramadan", "name": "رمضان", "icon": "🌙", "desc": "ليل أزرق وفوانيس ذهبية",
+      "colors": { "sky": "#071a3d", "fog": "#0f2c5e", "ground": "#173a5a", "road": "#1b2433", "curb": "#ffd54a", "curb2": "#0b7a4b", "ambient": "#ffe9b0", "sun": "#ffe08a", "barrier": "#0b7a4b", "walk": "#c9a24a" },
+      "sunIntensity": 0.9, "css": { "filter": "saturate(1.1) brightness(.95)", "tint": "rgba(255,200,60,.08)" } },
+    { "id": "eid", "name": "العيد", "icon": "🎉", "desc": "ألوان احتفالية زاهية",
+      "colors": { "sky": "#35b7ff", "fog": "#8fd8ff", "ground": "#7bd34a", "road": "#2d3340", "curb": "#ff4d6d", "curb2": "#ffd23f", "ambient": "#fff4f0", "sun": "#fff0b3", "barrier": "#ff4d6d", "walk": "#ffe29a" },
+      "sunIntensity": 1.1, "css": { "filter": "saturate(1.35) brightness(1.04)", "tint": "rgba(255,80,160,.07)" } }
+  ]
+}

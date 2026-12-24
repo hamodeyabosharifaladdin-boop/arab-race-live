@@ -70,10 +70,11 @@
     cache.dash = t; return t;
   }
 
-  function niceStep(distanceM) {
-    var steps = [50, 100, 250, 500, 1000, 2000];
-    for (var i = 0; i < steps.length; i++) if (distanceM / steps[i] <= 8) return steps[i];
-    return 2000;
+  function niceStep(distanceM, maxTicks) {
+    var steps = [50, 100, 250, 500, 1000, 2000, 2500, 5000];
+    maxTicks = maxTicks || 8;
+    for (var i = 0; i < steps.length; i++) if (distanceM / steps[i] <= maxTicks) return steps[i];
+    return 5000;
   }
 
   /** Lane lines (dashed), edge lines, start/finish gates, distance banner and ticks. */
@@ -105,7 +106,7 @@
         var bar = new THREE.Mesh(new THREE.PlaneGeometry(0.1, W), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.35, depthWrite: false }));
         bar.rotation.x = -Math.PI / 2; bar.position.set(x, 0.028, 0); g.add(bar);
         var lb = label(THREE, d >= 1000 ? (d / 1000) + ' كم' : d + ' م', 1);
-        lb.position.set(x, 0.034, W / 2 + 1.35); g.add(lb);
+        lb.position.set(x, 0.16, W / 2 + 1.0); g.add(lb);
       }
     }
 
@@ -116,7 +117,7 @@
 
     var gateMat = new THREE.MeshStandardMaterial({ color: '#48a828', flatShading: true, roughness: 0.4, metalness: 0.2 });
     var gx = -L / 2 - 0.55;
-    var pl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 3.0, 0.34), gateMat);
+    var pl = new THREE.Mesh(new THREE.BoxGeometry(0.2, 3.0, 0.2), gateMat);
     pl.position.set(gx, 1.5, -W / 2 - 0.55);
     var pr = pl.clone(); pr.position.z = W / 2 + 0.55;
     var cb = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.42, W + 1.45), gateMat);
@@ -175,9 +176,117 @@
 
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
+
+  function stripeTex(THREE, key, a, b, w, h, n) {
+    if (cache[key]) return cache[key];
+    var t = canvasTex(THREE, w, h, function (g, cw, ch) {
+      var sw = cw / n;
+      for (var i = 0; i < n; i++) { g.fillStyle = i % 2 ? b : a; g.fillRect(i * sw, 0, sw + 1, ch); }
+    });
+    t.wrapS = THREE.RepeatWrapping; cache[key] = t; return t;
+  }
+  function windowTex(THREE) {
+    if (cache.win) return cache.win;
+    var t = canvasTex(THREE, 64, 128, function (g, w, h) {
+      g.fillStyle = '#d8dee9'; g.fillRect(0, 0, w, h);
+      for (var y = 6; y < h - 6; y += 16) for (var x = 6; x < w - 6; x += 14) {
+        g.fillStyle = ((x * 7 + y * 3) % 5 === 0) ? '#ffd86b' : '#3b5b8c'; g.fillRect(x, y, 8, 9);
+      }
+    });
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; cache.win = t; return t;
+  }
+  function rnd(seed) { var x = Math.sin(seed * 127.1) * 43758.5453; return x - Math.floor(x); }
+
+  /** Curbs, sidewalks, side barriers and light background buildings -> one arcade road. */
+  function buildRoadside(THREE, o) {
+    var q = o.q, L = o.TRACK_LEN, W = o.totalW, cx = o.centerX, g = o.layerTrack;
+    var len = L + o.LABEL_PAD + 2;
+    var grp = new THREE.Group();
+    // curbs (red/white)
+    var ct = stripeTex(THREE, 'curb', '#e11d2e', '#ffffff', 128, 8, 16).clone(); ct.needsUpdate = true; ct.repeat.set(len / 1.6, 1);
+    var cm = new THREE.MeshBasicMaterial({ map: ct });
+    // sidewalks + barriers
+    var walkMat = new THREE.MeshLambertMaterial({ color: o.palette.walk, flatShading: true });
+    var bt = stripeTex(THREE, 'barrier', o.palette.b1, '#f8fafc', 128, 16, 8).clone(); bt.needsUpdate = true; bt.repeat.set(len / 3, 1);
+    var bm = new THREE.MeshLambertMaterial({ map: bt });
+    [-1, 1].forEach(function (sd) {
+      var curb = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.3), cm);
+      curb.rotation.x = -Math.PI / 2; curb.position.set(cx, 0.036, sd * (W / 2 + 0.17)); grp.add(curb);
+      var walk = new THREE.Mesh(new THREE.BoxGeometry(len, 0.12, 1.5), walkMat);
+      walk.position.set(cx, 0.06, sd * (W / 2 + 1.07)); grp.add(walk);
+      var bar = new THREE.Mesh(new THREE.BoxGeometry(len, 0.5, 0.18), bm);
+      bar.position.set(cx, 0.37, sd * (W / 2 + 1.95)); grp.add(bar);
+      if (q.glow) {
+        for (var x = -L / 2 - 4; x < L / 2 + 4; x += 6) {   // posts
+          var post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.7, 0.26), walkMat);
+          post.position.set(x, 0.35, sd * (W / 2 + 1.95)); grp.add(post);
+        }
+      }
+    });
+    // background buildings (few, instanced-free, shared material)
+    var n = q.level === 'light' ? 3 : q.level === 'high' ? 11 : 7;
+    var wt = windowTex(THREE);
+    var shared = {};
+    [-1, 1].forEach(function (sd) {
+      for (var i = 0; i < n; i++) {
+        var seed = i * 3.7 + (sd > 0 ? 11 : 0);
+        var near = sd > 0;   // camera side: keep low so cars stay visible
+        var w = 2.4 + rnd(seed) * 2.2, h = near ? 1.6 + rnd(seed + 1) * 1.8 : 3 + rnd(seed + 1) * 6, d = 2 + rnd(seed + 2) * 1.6;
+        var col = o.palette.buildings[Math.floor(rnd(seed + 3) * o.palette.buildings.length)];
+        var key = col + Math.round(h);
+        if (!shared[key]) {
+          var t = wt.clone(); t.needsUpdate = true; t.repeat.set(Math.max(1, Math.round(w / 1.2)), Math.max(1, Math.round(h / 1.6)));
+          shared[key] = new THREE.MeshLambertMaterial({ color: col, map: t, flatShading: true });
+        }
+        var b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), shared[key]);
+        var x = -L / 2 - 3 + (i + rnd(seed + 4) * 0.5) * ((L + 8) / n);
+        b.position.set(x, h / 2, sd * (W / 2 + (near ? 7.5 : 5.2) + rnd(seed + 5) * 2.5));
+        grp.add(b);
+      }
+    });
+    g.add(grp);
+  }
+
+  /** Light white smoke / speed puffs behind boosting cars. Pool size scales with quality. */
+  function createTrails(THREE, layer, q) {
+    var per = q.level === 'light' ? 2 : q.level === 'high' ? 9 : 5;
+    var tex = radialTex(THREE, 'smoke', [[0, 'rgba(255,255,255,0.9)'], [0.5, 'rgba(255,255,255,0.4)'], [1, 'rgba(255,255,255,0)']]);
+    var pools = {};
+    var api = {
+      add: function (code) {
+        var arr = [];
+        for (var i = 0; i < per; i++) {
+          var s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, opacity: 0, depthWrite: false }));
+          s.visible = false; s.userData = { life: 0 }; layer.add(s); arr.push(s);
+        }
+        pools[code] = { arr: arr, next: 0, last: 0 };
+      },
+      update: function (code, mesh, boosting, now, dt) {
+        var p = pools[code]; if (!p) return;
+        if (boosting && now - p.last > (q.level === 'light' ? 220 : 110)) {
+          p.last = now;
+          var s = p.arr[p.next++ % p.arr.length];
+          s.userData.life = 1;
+          s.position.set(mesh.position.x - 0.55, 0.22, mesh.position.z + (Math.random() - 0.5) * 0.12);
+          s.scale.set(0.25, 0.25, 1); s.visible = true;
+        }
+        for (var i = 0; i < p.arr.length; i++) {
+          var sp = p.arr[i]; if (!sp.visible) continue;
+          sp.userData.life -= dt * 1.5;
+          if (sp.userData.life <= 0) { sp.visible = false; sp.material.opacity = 0; continue; }
+          var k = 1 - sp.userData.life;
+          sp.position.x -= dt * 0.9; sp.position.y += dt * 0.35;
+          var sc = 0.25 + k * 0.8; sp.scale.set(sc, sc, 1);
+          sp.material.opacity = sp.userData.life * 0.55;
+        }
+      },
+    };
+    return api;
+  }
+
   window.V3_3D = {
     blobShadow: blobShadow, glowSprite: glowSprite, banner: banner,
-    buildTrackDressing: buildTrackDressing, buildSkyExtras: buildSkyExtras,
+    buildTrackDressing: buildTrackDressing, buildRoadside: buildRoadside, createTrails: createTrails, buildSkyExtras: buildSkyExtras,
     normalizeCarModel: normalizeCarModel, clamp: clamp, niceStep: niceStep,
   };
 })();
