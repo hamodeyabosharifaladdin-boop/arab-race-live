@@ -32,11 +32,11 @@
     if (!road) return;
     var lr = layer.getBoundingClientRect(), rr = road.getBoundingClientRect();
     if (!rr.width) return;
-    var carW = car ? car.offsetWidth : 40;
+    var spr = layer.querySelector('.car-sprite,.car-body'); var carW = spr ? spr.offsetWidth : (car ? car.offsetWidth : 40);
     var off = rr.left - lr.left, W = rr.width, D = S.raceDistanceM || 2000;
     var xOf = function (f) { return off + 0.94 * f * W + 0.9 * carW; };   // car front at progress f
     var box = document.createElement('div'); box.id = 'v3Ruler';
-    var step = V3_3D.niceStep(D), html = '<div class="start" style="left:' + xOf(0).toFixed(1) + 'px"></div>';
+    var step = V3_3D.niceStep(D, Math.max(3, Math.min(8, Math.floor(W / 80)))), html = '<div class="start" style="left:' + xOf(0).toFixed(1) + 'px"></div>';
     for (var d = step; d < D - step * 0.25; d += step) {
       html += '<div class="tick" style="left:' + xOf(d / D).toFixed(1) + 'px"><b>' + (d >= 1000 ? d / 1000 + ' كم' : d + ' م') + '</b></div>';
     }
@@ -87,6 +87,7 @@
   };
   function syncQuality() {
     var l = V3.quality.get();
+    try { V3_MODS.apply(V3_MODS.activeId); } catch (_) {}
     document.querySelectorAll('#qSeg button').forEach(function (b) { b.classList.toggle('on', b.dataset.q === l); });
     var n = $('qNote'); if (n) n.textContent = Q_NOTE[l];
   }
@@ -96,7 +97,7 @@
     rebuildT = setTimeout(function () {
       try {
         if (!is3DMode || !window.THREE || !S) return;
-        var key = S.theme + '|' + S.raceDistanceM + '|' + V3.quality.get() + '|' + (S.activeCountries || []).length;
+        var key = S.theme + '|' + S.raceDistanceM + '|' + V3.quality.get() + '|' + (S.activeCountries || []).length + '|' + (S.themeMod || '');
         if (window.__v3Key3D !== key) rebuildThreeIfThemeChanged(S.theme, true);
       } catch (e) { console.warn('v3 rebuild', e); }
     }, 250);
@@ -168,13 +169,14 @@
       '<label class="v3-grow">الدفعة<input type="number" id="geBoost" value="' + esc(g.boost) + '" /></label>' +
       '<label class="v3-grow">المدة (ث)<input type="number" id="geDur" value="' + esc(g.durationSec || 8) + '" min="3" max="60" /></label></div>' +
       '<div class="fx-checks">' + Object.keys(FX_LABEL).map(function (k) { return '<label><input type="checkbox" data-fx="' + k + '" ' + ((g.effects || ['boost']).indexOf(k) >= 0 ? 'checked' : '') + ' />' + FX_LABEL[k] + '</label>'; }).join('') + '</div>' +
+      '<label>مود الحدث (اختياري)<select id="geMod"><option value="">— بدون —</option>' + ((window.V3_MODS && V3_MODS.events) || []).map(function (m) { return '<option value="' + esc(m.id) + '"' + (g.modId === m.id ? ' selected' : '') + '>' + esc((m.icon || '') + ' ' + m.name) + '</option>'; }).join('') + '</select></label>' +
       '<div class="v3-row"><label class="v3-grow">الصوت<select id="geSfx">' + Object.keys(SFX_AR).map(function (k) { return '<option value="' + k + '"' + (g.sfx === k ? ' selected' : '') + '>' + SFX_AR[k] + '</option>'; }).join('') + '</select></label>' +
       '<label class="v3-grow">الوسائط<select id="geMedia"><option value="">— بدون —</option>' + media.map(function (m) { return '<option value="' + esc(m.id) + '"' + (g.mediaId === m.id ? ' selected' : '') + '>' + esc(m.name) + '</option>'; }).join('') + '</select></label></div>' +
       '<div class="v3-row" style="margin-top:6px"><button class="btn btn-green btn-sm v3-grow" id="geSave">حفظ</button><button class="btn btn-cyan btn-sm" id="geTest">تجربة</button><button class="btn btn-danger btn-sm" id="geDel">حذف</button></div></div>';
     $('geSave').addEventListener('click', function () {
       var next = rules().slice();
       var fx = Array.prototype.map.call(box.querySelectorAll('[data-fx]:checked'), function (x) { return x.dataset.fx; });
-      next[gSel] = Object.assign({}, g, { name: $('geName').value.trim() || g.name, icon: $('geIcon').value.trim() || '🎁', match: $('geMatch').value.trim(), coins: Number($('geCoins').value) || 1, boost: Number($('geBoost').value) || 1, durationSec: Number($('geDur').value) || 8, effects: fx.length ? fx : ['boost'], sfx: $('geSfx').value, mediaId: $('geMedia').value });
+      next[gSel] = Object.assign({}, g, { name: $('geName').value.trim() || g.name, icon: $('geIcon').value.trim() || '🎁', match: $('geMatch').value.trim(), coins: Number($('geCoins').value) || 1, boost: Number($('geBoost').value) || 1, durationSec: Number($('geDur').value) || 8, effects: fx.length ? fx : ['boost'], sfx: $('geSfx').value, mediaId: $('geMedia').value, modId: $('geMod').value });
       emit({ giftRules: next }); toast('تم الحفظ');
     });
     $('geTest').addEventListener('click', function () { try { sock.emit('simulate:gift', { name: 'تجربة', giftName: g.name, coins: g.coins }); } catch (_) {} });
@@ -317,6 +319,64 @@
     var sm = $('aiSummary'); if (sm && S.lastSummary) sm.textContent = '📝 ملخص الجولة ' + S.lastSummary.round + ': ' + S.lastSummary.text;
   }
 
+  /* ---------------- mods + sfx cards ---------------- */
+  function buildModCards() {
+    var M = window.V3_MODS; if (!M) return;
+    var ev = $('v3EventModCard');
+    if (ev) {
+      ev.innerHTML = '<div class="section-title">⚡ مودات الأحداث (جنون)</div><div class="mod-grid">' + (M.events.length ? M.events.map(function (e) {
+        return '<button class="mod-btn" data-ev="' + esc(e.id) + '"><span class="ic">' + esc(e.icon || '⚡') + '</span><b>' + esc(e.name) + '</b><small>' + esc(e.desc || '') + '</small></button>';
+      }).join('') : '<div class="muted">لا توجد أحداث (assets/mods/events.json)</div>') + '</div><div class="v3-note">تعمل أثناء السباق. اربطها بهدية من تبويب «الهدايا». الشرح: assets/mods/README.md</div>';
+      ev.querySelectorAll('[data-ev]').forEach(function (b) { b.addEventListener('click', function () { try { sock.emit('mod:run', { id: b.dataset.ev }); } catch (_) {} }); });
+    }
+    var th = $('v3ThemeModCard');
+    if (th) {
+      th.innerHTML = '<div class="section-title">🎭 مودات الأجواء والمواسم</div><div class="mod-grid">' + M.themes.map(function (t) {
+        return '<button class="mod-btn" data-tm="' + esc(t.id) + '"><span class="ic">' + esc(t.icon || '🎨') + '</span><b>' + esc(t.name) + '</b><small>' + esc(t.desc || '') + '</small></button>';
+      }).join('') + '</div><div class="v3-note">تغيّر الألوان والإضاءة في 2D و3D فوراً. أضف ثيمك من assets/mods/themes.json.</div>';
+      th.querySelectorAll('[data-tm]').forEach(function (b) { b.addEventListener('click', function () { emit({ themeMod: b.dataset.tm === 'default' ? '' : b.dataset.tm }); }); });
+    }
+    syncMods();
+  }
+  function syncMods() {
+    if (!S) return;
+    var id = S.themeMod || 'default';
+    document.querySelectorAll('[data-tm]').forEach(function (b) { b.classList.toggle('on', b.dataset.tm === id); });
+  }
+  var SFX_TESTS = [['countdown', '🏁 بداية', 'go'], ['turbo', '🚀 تيربو', 'turbo'], ['shield', '🛡️ درع', 'shield'], ['slow', '🐢 إبطاء', 'slow'], ['hit', '💥 ضربة', 'hit'], ['storm', '🌪️ عاصفة', 'storm'], ['last10', '⏱️ آخر 10', 'last10'], ['win', '🏆 فوز', 'win']];
+  function buildSfxCard() {
+    var c = $('v3SfxCard'); if (!c) return;
+    c.innerHTML = '<div class="section-title">🔊 المؤثرات الصوتية (منفصلة عن القارئ)</div>' +
+      '<div class="v3-row"><button class="btn btn-sm btn-green" id="sfxTg">المؤثرات: --</button><span class="muted">المستوى</span><input type="range" id="sfxVol" class="v3-grow" min="0" max="1" step="0.05" value="0.7" /><b id="sfxVolV">70%</b></div>' +
+      '<div class="mod-grid" style="margin-top:8px">' + SFX_TESTS.map(function (t) { return '<button class="mod-btn" data-sfx="' + t[0] + '"><b>' + t[1] + '</b></button>'; }).join('') + '</div>' +
+      '<div class="v3-note">أصوات مُولَّدة خفيفة بلا تحميل. على الآيباد المس الشاشة مرة لتفعيل الصوت (سياسة Safari). ملفات خارجية اختيارية في assets/sfx/.</div>';
+    $('sfxTg').addEventListener('click', function () { V3_SFX.unlock(); emit({ audio: { sfxMasterOn: !(S.audio.sfxMasterOn !== false) } }); });
+    var t; $('sfxVol').addEventListener('input', function (e) { $('sfxVolV').textContent = Math.round(e.target.value * 100) + '%'; V3_SFX.config(S.audio.sfxMasterOn !== false, e.target.value); clearTimeout(t); t = setTimeout(function () { emit({ audio: { sfxMasterVol: Number(e.target.value) } }); }, 200); });
+    c.querySelectorAll('[data-sfx]').forEach(function (b) { b.addEventListener('click', function () { V3_SFX.unlock(); if (b.dataset.sfx === 'countdown') V3_SFX.countdown(); else V3_SFX.play(b.dataset.sfx, { force: true }); }); });
+  }
+  function syncSfx() {
+    if (!S || !S.audio) return;
+    var on = S.audio.sfxMasterOn !== false, vol = S.audio.sfxMasterVol != null ? S.audio.sfxMasterVol : 0.7;
+    V3_SFX.config(on, vol);
+    var tg = $('sfxTg'); if (tg) tg.textContent = 'المؤثرات: ' + (on ? 'مفعّلة' : 'مكتومة');
+    var r = $('sfxVol'); if (r && document.activeElement !== r) { r.value = vol; $('sfxVolV').textContent = Math.round(vol * 100) + '%'; }
+  }
+  // race-phase sounds from state transitions
+  var prevMode = null, last10Sec = -1;
+  function phaseSounds(s) {
+    var m = s.mode;
+    if (prevMode !== null && prevMode !== m) {
+      if (m === 'running' && prevMode !== 'paused') { V3_SFX.countdown(); last10Sec = -1; }
+      if (m === 'finished') { V3_SFX.play('win', { force: false }); setTimeout(function () { V3_SFX.play('applause'); }, 500); try { V3_MODS.fireworks(light() ? 2 : 4); } catch (_) {} }
+    }
+    prevMode = m;
+    if (m === 'running' && s.durationSec > 14) {
+      var left = Math.ceil(s.durationSec - s.elapsedSec);
+      if (left <= 10 && left >= 1 && left !== last10Sec) { last10Sec = left; V3_SFX.play(left === 10 ? 'last10' : (left <= 3 ? 'countdown' : 'tick')); }
+    }
+  }
+  function light() { try { return V3.quality.get() === 'light'; } catch (_) { return false; } }
+
   /* ---------------- misc ---------------- */
   function toast(m) { try { showToast(m); } catch (_) {} }
   function commentary(text) {
@@ -327,6 +387,7 @@
   }
   var SFX = { cheer: [[660, .08], [880, .1], [1040, .14]], horn: [[330, .25]], boom: [[110, .3]], coin: [[1320, .06], [1760, .1]], whoosh: [[900, .05], [500, .08], [250, .12]] };
   function playSfx(name) {
+    if (window.V3_SFX && V3_SFX.names.indexOf(name) >= 0) { V3_SFX.play(name); return; }
     var seq = SFX[name] || SFX.cheer, t = 0;
     seq.forEach(function (n) { setTimeout(function () { try { playBeep(n[0], n[1], name === 'boom' ? 'sawtooth' : 'triangle'); } catch (_) {} }, t); t += n[1] * 1000 + 20; });
   }
@@ -335,14 +396,19 @@
     if (!S) return;
     var r = $('distRange'); if (r && document.activeElement !== r) { r.value = S.raceDistanceM; $('distVal').textContent = V3.fmtMeters(S.raceDistanceM); }
     document.querySelectorAll('[data-env]').forEach(function (el) { el.classList.toggle('on', el.dataset.env === S.theme); });
-    syncVoices(); syncAi(); updateBadge();
+    syncVoices(); syncAi(); updateBadge(); syncSfx(); syncMods();
   }
 
   var lastGiftKey = '', lastDist = 0;
   window.__v3 = {
     onState: function (s) {
       S = s;
-      if (!built) { built = true; buildDistanceCard(); buildEnvCard(); buildQualityCard(); buildGiftCard(); buildVoiceCard(); buildAiCard(); }
+      if (!built) {
+        built = true; buildDistanceCard(); buildEnvCard(); buildQualityCard(); buildGiftCard(); buildVoiceCard(); buildAiCard(); buildSfxCard();
+        V3_MODS.ready.then(function () { buildModCards(); V3_MODS.apply(S && S.themeMod); lastGiftKey = ''; if (S) window.__v3.onState(S); });
+      }
+      try { if (V3_MODS.apply(s.themeMod)) maybeRebuild3D(); } catch (_) {}
+      phaseSounds(s);
       var gk = JSON.stringify(s.giftRules) + (s.relayMedia || []).length;
       if (gk !== lastGiftKey) { lastGiftKey = gk; renderGifts(); }
       syncAll();
@@ -354,12 +420,21 @@
       s.on('ai:commentary', function (d) { if (d && d.text) commentary(d.text); });
       s.on('ai:summary', function (d) { if (S) S.lastSummary = d; syncAi(); });
       s.on('fx:sound', function (d) { playSfx(d && d.sfx); });
+      s.on('mod:fx', function (d) { V3_MODS.onFx(d); });
+      s.on('chaos:trigger', function (d) {
+        var k = d && d.fxKey, m = { shield: 'shield', bomb: 'hit', punch_fwd: 'turbo', punch_back: 'hit', banana: 'slow', trap: 'slow', bird_carry: 'whoosh' }[k];
+        if (m) V3_SFX.play(m);
+      });
+      s.on('live:gift', function (d) { if (d && Number(d.coins) >= 100) V3_SFX.play('coin'); });
       s.on('fx:status', function (d) {
         var lbl = d.kind === 'turbo2' ? '🚀 تيربو مضاعف' : '🐢 إبطاء المنافسين';
         toast(lbl + ' — ' + (d.actor || '') + ' (' + d.durationSec + ' ث)');
+        V3_SFX.play(d.kind === 'turbo2' ? 'turbo' : 'slow');
       });
     },
   };
+  // The page may open its socket before this file runs: attach to the existing one.
+  try { if (typeof socket !== 'undefined' && socket && !sock) window.__v3.onSocket(socket); } catch (_) {}
   window.addEventListener('resize', scheduleRuler);
   document.addEventListener('DOMContentLoaded', function () {
     var layer = $('lanesLayer');
