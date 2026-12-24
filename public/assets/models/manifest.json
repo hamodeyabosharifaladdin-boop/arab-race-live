@@ -1,0 +1,10 @@
+{
+  "_help": "أضف ملفات .glb هنا ثم اذكرها. cars.files = نماذج السيارات (تُوزَّع على الحارات بالترتيب). cars.overrides = ضبط لكل ملف (length/maxWidth/maxHeight). props = عناصر بيئة على جانبي الطريق (side: left|right|both, every: كل كم وحدة، scale, offset, y, rotY, themes).",
+  "dir": "/assets/models/",
+  "cars": {
+    "files": ["race.glb", "race-future.glb", "sedan-sports.glb", "hatchback-sports.glb", "sedan.glb", "suv-luxury.glb", "suv.glb", "taxi.glb", "police.glb", "kart-oobi.glb", "kart-oodi.glb", "kart-ooli.glb", "kart-oopi.glb", "kart-oozi.glb"],
+    "defaults": { "length": 1.5, "maxWidth": 1.0, "maxHeight": 0.85 },
+    "overrides": {}
+  },
+  "props": []
+}
