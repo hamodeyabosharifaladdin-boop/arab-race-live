@@ -1,0 +1,4 @@
+{
+  "_help": "اختياري: لاستبدال مؤثر مُولَّد بملف صوتي (CC0 مثل Kenney) ضع الملف هنا واكتب اسمه، مثال: \"turbo\": \"turbo.ogg\". الأسماء: tick, countdown, go, turbo, shield, slow, hit, storm, last10, win, applause, firework, coin, whoosh, cheer. إن لم يوجد الملف يُستخدم الصوت المُولَّد.",
+  "files": {}
+}
